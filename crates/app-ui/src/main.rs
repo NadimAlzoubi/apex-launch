@@ -11,6 +11,7 @@ mod view;
 mod win;
 
 use core_engine::config::{self, Config};
+use core_engine::toolbox::Task;
 use eframe::egui;
 
 const HELP: &str = "\
@@ -39,6 +40,8 @@ fn main() {
             }
             return;
         }
+        // Started by the running instance, through the administrator prompt.
+        ["--task", task @ ..] => std::process::exit(run_task(task)),
         ["--version"] => {
             win::attach_console();
             println!("apex-launch {}", env!("CARGO_PKG_VERSION"));
@@ -60,6 +63,19 @@ fn main() {
         win::log(&message);
         win::error_box(&message);
         std::process::exit(1);
+    }
+}
+
+/// One of the fixed tasks of the toolbox; anything else is refused.
+fn run_task(arguments: &[&str]) -> i32 {
+    match Task::from_arguments(arguments).map(|task| task.execute()) {
+        Some(Ok(_)) => 0,
+        Some(Err(failure)) => {
+            win::log(&format!("task {}: {}", arguments.join(" "), failure.message));
+            // 1 would read as "incorrect function"; it stands for "no code".
+            if failure.code == 0 { 1 } else { failure.code as i32 }
+        }
+        None => 2,
     }
 }
 

@@ -21,6 +21,7 @@ pub struct Config {
     pub index: IndexConfig,
     pub clipboard: ClipboardConfig,
     pub currency: CurrencyRates,
+    pub tools: ToolsConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -56,6 +57,13 @@ pub struct ClipboardConfig {
     pub max_item_kb: usize,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ToolsConfig {
+    /// Where `note` writes; empty means next to config.toml.
+    pub notes_file: String,
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -67,6 +75,7 @@ impl Default for Config {
             index: IndexConfig::default(),
             clipboard: ClipboardConfig::default(),
             currency: CurrencyRates { base: "USD".into(), ..CurrencyRates::default() },
+            tools: ToolsConfig::default(),
         }
     }
 }
@@ -267,6 +276,15 @@ mod tests {
         assert!(Config::parse(&edited).unwrap().startup);
         assert_eq!(edited.lines().count(), DEFAULT_TOML.lines().count());
         assert_eq!(with_flag("[index]\n", "startup", true), "startup = true\n[index]\n");
+    }
+
+    /// installer/apex-launch.iss replaces these two lines in a new file.
+    #[test]
+    fn the_installer_finds_its_lines() {
+        assert_eq!(DEFAULT_TOML.matches("hotkey = \"Alt+Space\"").count(), 1);
+        assert_eq!(DEFAULT_TOML.matches("\nenabled = true").count(), 1);
+        let edited = DEFAULT_TOML.replace("\nenabled = true", "\nenabled = false");
+        assert!(!Config::parse(&edited).unwrap().clipboard.enabled);
     }
 
     #[test]

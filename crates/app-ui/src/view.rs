@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use core_engine::filters::Kind;
 use core_engine::index::service::{Status, Updates};
+use core_engine::toolbox::{Effect, Picture, Tone};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontFamily, FontId, Painter, Pos2, Rect, Sense, Shadow, Shape,
     Stroke, StrokeKind, Ui, pos2, vec2,
@@ -15,6 +16,8 @@ use crate::text::{Font, Highlight, Style, is_rtl_char, sanitize};
 use crate::theme::{self, Theme};
 
 const MENU_ROW: f32 = 38.0;
+/// Space for a QR code below its row.
+const PICTURE: f32 = 292.0;
 const NOTICE_TIME: Duration = Duration::from_secs(3);
 /// Keeps names and paths left-to-right even when they begin with Arabic.
 const LTR_MARK: char = '\u{200E}';
@@ -62,6 +65,7 @@ impl Launcher {
             .iter()
             .map(|s| theme::HEADER_HEIGHT + s.rows.len() as f32 * theme::ROW_HEIGHT)
             .sum::<f32>()
+            + if self.picture().is_some() { PICTURE } else { 0.0 }
             + 8.0;
         let empty = self.sections.is_empty();
         let list_height = match &self.menu {
@@ -116,6 +120,10 @@ impl Launcher {
         if moving {
             ctx.request_repaint();
         }
+    }
+
+    fn picture(&self) -> Option<&Picture> {
+        self.tool.as_ref()?.output.as_ref()?.picture.as_ref()
     }
 
     fn draw_search(&mut self, ui: &Ui, painter: &Painter, rect: Rect) {
@@ -269,10 +277,10 @@ impl Launcher {
         for (top, title) in headers {
             let at = pos2(rect.left() + theme::PADDING, rect.top() + top - scroll + 18.0);
             let style = Style::new(11.5, self.theme.faint).font(Font::Semibold);
-            let used = self.text.draw(&painter, at, title, style, 200.0, None);
-            if top == 0.0
-                && let Some(corrected) = &self.corrected
-            {
+            let corrected = self.corrected.as_ref().filter(|_| top == 0.0);
+            let space = if corrected.is_some() { 260.0 } else { 600.0 };
+            let used = self.text.draw(&painter, at, title, style, space, None);
+            if let Some(corrected) = corrected {
                 let note = format!("Showing results for “{corrected}”");
                 let style = Style::new(11.5, self.theme.accent);
                 self.text.draw(&painter, at + vec2(used + 12.0, 0.0), &note, style, 500.0, None);
@@ -304,6 +312,15 @@ impl Launcher {
                 menu = true;
             }
             self.draw_row(&painter, area, row, index);
+        }
+        if let Some(picture) = self.picture() {
+            let top = rect.top() + y - scroll + 6.0;
+            let side = PICTURE - 12.0;
+            draw_picture(
+                &painter,
+                Rect::from_min_size(pos2(rect.center().x - side / 2.0, top), vec2(side, side)),
+                picture,
+            );
         }
         if furthest > 0.0 {
             let track = rect.height() - 8.0;
@@ -357,9 +374,14 @@ impl Launcher {
 
         let left = icon.right() + 12.0;
         let space = right - left;
+        // Results and passwords, where 0 and O must look different.
+        let is_password =
+            matches!(&row.item, Item::Tool { row, .. } if matches!(row.effect, Effect::CopySecret(_)));
         let is_answer = matches!(row.item, Item::Answer(_));
         let style = if is_answer {
             Style::new(18.0, theme.text).font(Font::Mono)
+        } else if is_password {
+            Style::new(14.5, theme.text).font(Font::Mono)
         } else {
             Style::new(14.5, theme.text)
         };
@@ -425,7 +447,7 @@ impl Launcher {
             }
             let at = pos2(area.left() + 14.0, area.center().y);
             let font = FontId::new(14.5, FontFamily::Proportional);
-            painter.text(at, Align2::LEFT_CENTER, entry.label, font, self.theme.text);
+            painter.text(at, Align2::LEFT_CENTER, &entry.label, font, self.theme.text);
             if !entry.keys.is_empty() {
                 let at = pos2(area.right() - 12.0, area.center().y);
                 let font = FontId::new(11.0, FontFamily::Monospace);
@@ -445,17 +467,21 @@ impl Launcher {
 
     fn draw_confirm(&mut self, ui: &Ui, painter: &Painter, rect: Rect) {
         let Some(confirm) = &self.confirm else { return };
-        let (action, accept) = (confirm.action, confirm.accept);
-        let info = action.info();
-        painter.text(
-            rect.center() - vec2(0.0, 28.0),
-            Align2::CENTER_CENTER,
-            info.confirm.unwrap_or_default(),
-            FontId::new(15.0, FontFamily::Proportional),
-            self.theme.text,
-        );
+        let (question, accept) = (confirm.question.clone(), confirm.accept);
+        let mut centered = |y: f32, text: &str, style: Style| {
+            let text = sanitize(text);
+            let space = rect.width() - 2.0 * theme::PADDING;
+            let width = self.text.line(painter, &text, style, space, None).width.min(space);
+            let at = pos2(rect.center().x - width / 2.0, rect.center().y + y);
+            self.text.draw(painter, at, &text, style, space, None);
+        };
+        let has_detail = !question.detail.is_empty();
+        centered(if has_detail { -40.0 } else { -28.0 }, &question.ask, Style::new(15.0, self.theme.text));
+        if has_detail {
+            centered(-17.0, &question.detail, Style::new(12.5, self.theme.muted));
+        }
         let mut answer = None;
-        for (label, is_accept, offset) in [("Cancel", false, -76.0), (info.title, true, 76.0)] {
+        for (label, is_accept, offset) in [("Cancel", false, -76.0), (question.button, true, 76.0)] {
             let button = Rect::from_center_size(rect.center() + vec2(offset, 20.0), vec2(142.0, 32.0));
             let active = accept == is_accept;
             let color = if is_accept { self.theme.danger } else { self.theme.text };
@@ -469,7 +495,7 @@ impl Launcher {
             }
         }
         match answer {
-            Some(true) => self.perform(ui.ctx(), action),
+            Some(true) => self.accept_confirm(ui.ctx()),
             Some(false) => self.confirm = None,
             None => {}
         }
@@ -478,16 +504,27 @@ impl Launcher {
     fn draw_footer(&mut self, painter: &Painter, rect: Rect) {
         let middle = rect.center().y;
         let mut right = rect.right() - theme::PADDING;
+        let mut own = Vec::new();
+        if let Some(Item::Tool { row, .. }) = self.selected_item() {
+            if row.effect != Effect::Nothing {
+                own.push(("Enter", row.verb));
+            }
+            own.push(if row.more.is_empty() { ("Esc", "Close") } else { ("Tab", "Options") });
+        }
         let keys: &[(&str, &str)] = if self.confirm.is_some() {
             &[("Tab", "Switch"), ("Enter", "Choose"), ("Esc", "Cancel")]
         } else if self.menu.is_some() {
             &[("Enter", "Choose"), ("Esc", "Back")]
         } else {
             match self.selected_item() {
+                Some(Item::Tool { .. }) => &own,
+                Some(Item::Run { .. }) => &[("Enter", "Run"), ("Ctrl Shift Enter", "Administrator")],
                 Some(Item::Hit(hit)) if hit.kind != Kind::App => {
                     &[("Enter", "Open"), ("Ctrl Enter", "Folder"), ("Ctrl K", "Options")]
                 }
-                Some(Item::Hit(hit)) if hit.path.starts_with("ms-settings:") => {
+                Some(Item::Hit(hit))
+                    if hit.path.starts_with("ms-settings:") || hit.path.starts_with("shell:") =>
+                {
                     &[("Enter", "Open"), ("Ctrl K", "Options")]
                 }
                 Some(Item::Hit(_)) => {
@@ -526,6 +563,8 @@ impl Launcher {
         let (dot, status) = if let Some((notice, since)) = &self.notice {
             painter.ctx().request_repaint_after(NOTICE_TIME.saturating_sub(since.elapsed()));
             (self.theme.accent, notice.clone())
+        } else if let Some(status) = self.tool_status() {
+            (self.theme.accent, status)
         } else {
             self.index_status()
         };
@@ -540,6 +579,11 @@ impl Launcher {
             right - left - 14.0,
             None,
         );
+    }
+
+    /// What the tool on screen has to say, such as the current network speed.
+    fn tool_status(&self) -> Option<String> {
+        self.tool.as_ref()?.output.as_ref()?.status.clone()
     }
 
     fn index_status(&self) -> (Color32, String) {
@@ -621,7 +665,21 @@ fn draw_icon(painter: &Painter, rect: Rect, item: &Item, theme: &Theme) {
         Item::Action(_) => (theme.accent, ">".into()),
         Item::Clip(_) => (Color32::from_rgb(94, 196, 214), "CB".into()),
         Item::Snippet(_) | Item::SaveSnippet { .. } => (Color32::from_rgb(214, 134, 240), ";".into()),
-        Item::Hint { input, .. } => (theme.muted, input.trim_end_matches(':').to_owned()),
+        Item::Hint { input } => {
+            // A tool shows its icon text, a prefix itself.
+            let tool = core_engine::toolbox::parse(input).map(|(spec, _)| spec.icon);
+            let label = tool.unwrap_or_else(|| input.trim_end_matches(':'));
+            (if tool.is_some() { theme.accent } else { theme.muted }, label.to_owned())
+        }
+        Item::Run { .. } => (theme.accent, ">".into()),
+        Item::Tool { icon, row } => {
+            let color = match row.tone {
+                Tone::Plain => theme.accent,
+                Tone::Good => Color32::from_rgb(98, 204, 142),
+                Tone::Warning => Color32::from_rgb(240, 186, 88),
+            };
+            (color, (*icon).to_owned())
+        }
     };
     painter.rect(
         rect,
@@ -630,8 +688,33 @@ fn draw_icon(painter: &Painter, rect: Rect, item: &Item, theme: &Theme) {
         Stroke::new(1.0, color.gamma_multiply(0.3)),
         StrokeKind::Inside,
     );
-    let size = if label.chars().count() > 1 { 9.5 } else { 14.0 };
+    let size = match label.chars().count() {
+        0..=1 => 14.0,
+        2..=3 => 9.5,
+        _ => 8.0,
+    };
     painter.text(rect.center(), Align2::CENTER_CENTER, label, FontId::new(size, theme::semibold()), color);
+}
+
+/// Black on white whatever the theme, as scanners expect.
+fn draw_picture(painter: &Painter, rect: Rect, picture: &Picture) {
+    painter.rect_filled(rect, 8, Color32::WHITE);
+    let module = rect.width() / picture.size as f32;
+    for (y, line) in picture.dark.chunks(picture.size).enumerate() {
+        // Whole runs, so that no hairlines show between modules.
+        let mut x = 0;
+        for run in line.chunk_by(|a, b| a == b) {
+            if run[0] {
+                let min = rect.min + vec2(x as f32 * module, y as f32 * module);
+                painter.rect_filled(
+                    Rect::from_min_size(min, vec2(run.len() as f32 * module, module + 0.3)),
+                    0,
+                    Color32::BLACK,
+                );
+            }
+            x += run.len();
+        }
+    }
 }
 
 fn draw_folder(painter: &Painter, rect: Rect) {

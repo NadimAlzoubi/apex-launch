@@ -33,6 +33,25 @@ fn hit(name: &str, path: String, is_dir: bool, highlight: Vec<u32>) -> Hit {
     Hit { name: name.into(), path, kind, score: 0, highlight, detail: String::new() }
 }
 
+/// `C:\x\setup.exe /quiet`, as typed: an existing file, and the arguments
+/// after it, which must stay exactly as they are.
+pub fn command(input: &str, variable: impl Fn(&str) -> Option<String>) -> Option<(String, String)> {
+    let existing = |file: &str| {
+        // Looking for a file on an unreachable server takes many seconds.
+        expand(file, &variable).filter(|f| !f.starts_with(r"\\") && Path::new(f).is_file())
+    };
+    let input = input.trim();
+    let (file, arguments) = match input.strip_prefix('"') {
+        Some(quoted) => {
+            let (file, arguments) = quoted.split_once('"')?;
+            (existing(file)?, arguments)
+        }
+        None => input.match_indices(' ').find_map(|(at, _)| Some((existing(&input[..at])?, &input[at..])))?,
+    };
+    let arguments = arguments.trim();
+    (!arguments.is_empty()).then(|| (file, arguments.into()))
+}
+
 /// The folder itself, then what is in it. After an unfinished last part, only
 /// the names containing that part.
 pub fn list(path: &str, limit: usize) -> Vec<Hit> {
@@ -95,6 +114,21 @@ mod tests {
         assert_eq!(expanded(r"\\nas\files").as_deref(), Some(r"\\nas\files"));
         for other in ["", "a", "pdf:x", "d:x", "~x", "%OS%", "%none%", "50%", r"\\", "ملف"] {
             assert_eq!(expanded(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn commands_with_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("my setup.exe");
+        std::fs::write(&file, "").unwrap();
+        let path = file.to_str().unwrap();
+        let command = |line: &str| command(line, |_| None);
+        let expected = Some((path.to_owned(), "/quiet \"a b\"".to_owned()));
+        assert_eq!(command(&format!("{path} /quiet \"a b\"")), expected);
+        assert_eq!(command(&format!("\"{path}\" /quiet \"a b\"")), expected);
+        for other in [path, &format!("\"{path}\""), &format!("{path}x /quiet"), "ملف جديد"] {
+            assert_eq!(command(other), None, "{other}");
         }
     }
 

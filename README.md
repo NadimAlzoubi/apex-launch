@@ -1,15 +1,21 @@
 # apex-launch
 
-An offline launcher and instant file search for Windows, in one `.exe`.
+An offline launcher, instant file search and support toolbox for Windows, in one
+`.exe`.
 Press **Alt+Space** or click the magnifier on the taskbar, type, press **Enter**.
 
-It makes no network connections: no telemetry, no web results, no updates, no
-WebView2, no runtime to install. It is written in Rust with a native UI
+It needs no internet: no telemetry, no web results, no updates, no WebView2, no
+runtime to install. Only the network tools you start (`ping`, `scan`, `smb`,
+`ssh`) contact other computers. It is written in Rust with a native UI
 (egui), and bundles its fonts, including Arabic.
 
 ![Searching for cmd finds Command Prompt, with an option to run it as administrator](docs/screenshot.png)
 
 <p dir="rtl" align="right">مشغّل برامج وبحث فوري عن الملفات في Windows، يعمل دون إنترنت ويدعم العربية: البحث بالأسماء العربية، والكتابة من اليمين إلى اليسار، وتصحيح النص المكتوب بلغة لوحة المفاتيح الخطأ.</p>
+
+**[Download the installer](https://github.com/NadimAlzoubi/apex-launch/releases/latest)**
+for Windows 10 or 11 (64-bit). It is not code-signed, so Windows may warn before
+it starts: choose *More info*, then *Run anyway*.
 
 ## Using it
 
@@ -17,7 +23,9 @@ WebView2, no runtime to install. It is written in Rust with a native UI
 | --- | --- |
 | `report 2026` | Apps, folders, files and commands, fuzzy matched |
 | `cmd`, `services.msc`, `wifi`, `بلوتوث` | Windows tools and Settings pages, by file name, English or Arabic name |
-| `ipconfig` | Any program on `PATH`. Console programs run in a prompt that stays open |
+| `ipconfig /all`, `"C:\a b\setup.exe" /quiet` | Anything the Windows "Run" dialog accepts: programs on `PATH` or registered with Windows, with arguments. Console programs run in a prompt that stays open |
+| `ncpa.cpl`, `shell:startup`, `ms-settings:display` | Control Panel pages, consoles, special folders and Settings pages |
+| `port 8080`, `pw 24`, `disk D:\` | A [tool](#tools). `?` lists all of them |
 | `projects report` | Words may also name the folder a file is in |
 | `ؤةي` | `cmd`: when nothing is found, the other keyboard layout is tried (Arabic/English) |
 | `D:\`, `~\Desktop`, `%APPDATA%\` | Browse a folder. `Tab` continues into the selected one |
@@ -29,7 +37,7 @@ WebView2, no runtime to install. It is written in Rust with a native UI
 | `> lock`, `> restart` | A command from a fixed list. Risky ones ask first |
 | `cb:` or `cb:token` | Clipboard history |
 | `;sig` | A snippet |
-| `;sig=Best regards,\nSam` | Save a snippet (`\n` is a new line) |
+| `;sig=Best regards,\nSam` | Save a snippet (`\n` is a new line). `{{date}}`, `{{time}}` and `{{clipboard}}` are filled in when you use it |
 
 | Key | Action |
 | --- | --- |
@@ -40,15 +48,76 @@ WebView2, no runtime to install. It is written in Rust with a native UI
 | `Ctrl+Enter` | Open the containing folder |
 | `Shift+Enter` | Copy a clip or snippet without pasting |
 | `Ctrl+C` | Copy the path, result or clip |
-| `Tab` / `Shift+Tab` | Switch category |
+| `Tab` | Options of a tool result; otherwise the next category (`Shift+Tab`: previous) |
 | `Ctrl+P` / `Ctrl+S` / `Shift+Del` | Pin a clip / save it as a snippet / remove it from the list |
 | `Esc`, or click elsewhere | Close |
+
+### Tools
+
+Type the name, then what it should work on. Anything that ends a program,
+deletes, or changes the system asks first, with "Cancel" selected. Windows
+shows its administrator prompt only for changes that need it.
+
+| Type | To get | Feature flag |
+| --- | --- | --- |
+| `port 8080` | The program using a port. `Enter` copies its PID, `Tab` offers to end it | |
+| `ip` | Addresses, adapters, gateway, DNS. `Enter` copies | |
+| `net` (`speed`, `netstat`) | Live upload and download, busiest programs. Per-program numbers are estimates | `tool-net-live` |
+| `ping host`, `ssh alias` | Latency here in the bar; SSH in a terminal | |
+| `arp`, `scan` | Known devices, or a search of the local network: IP, MAC, vendor, conflicts | `tool-scan` |
+| `smb \\server\share` | Test, open or disconnect a share | `tool-smb` |
+| `lock D:\file.xlsx` | Which program keeps a file or folder open | `tool-lock` |
+| `svc spooler` | Start, stop or restart a service | |
+| `startup` | What starts with Windows. Turn entries off or show them | |
+| `spool` | Clear a stuck print queue | |
+| `print report.pdf` | Send a file to a printer | |
+| `shutdown 30m`, `sleep 1h`, `cancel` | Scheduled power actions | |
+| `pw 24` | Random passwords (20 characters by default), kept out of clipboard histories | |
+| `note text` | Save a note with the time | |
+| `qr text` | A QR code to scan or copy | `tool-qr` |
+| `img2pdf D:\Scans` | Merge images into one PDF | `tool-img2pdf` |
+| `disk D:\` | Free space and largest folders | `tool-disk` |
+| `dupes D:\Photos` | Duplicate files, compared by size and then SHA-256 | `tool-dupes` |
+| `empty D:\Projects` | Find and delete empty folders | |
+| `clean temp` | Remove temp files and caches; shows the size first | |
+| `bench E:` | Read and write speed of a drive | `tool-bench` |
+| `env`, `pathcheck` | Environment variables; duplicate and broken `PATH` entries | |
+| `hosts` | Show or edit the hosts file, with a backup before each edit | |
+| `com`, `usb` | Serial ports and USB devices | `tool-devices` |
+| `?` (`hotkey`, `cheet`) | All of this inside the app | |
+
+A tool is created when you type its name and dropped when the window closes.
+Nothing runs or measures in the background.
 
 The taskbar button can be turned off from the menu of the tray icon, or with
 `taskbar_button = false`.
 
 Settings are in `%APPDATA%\apex-launch\config.toml`, created with comments on
-first start. Apply changes with `> Reload configuration`.
+first start. Apply changes with `> Reload configuration`. For example:
+
+```toml
+hotkey = "Ctrl+Space"
+startup = true
+max_results = 40
+
+[appearance]
+accent = "#7C8CFF"
+reduced_motion = "system"
+
+[index]
+roots = ['C:\Users\me', 'D:\Projects']
+
+[clipboard]
+enabled = false
+
+[currency]
+base = "USD"
+as_of = "2026-12-01"
+rates = { EUR = 0.9, SAR = 3.75 }
+
+[tools]
+notes_file = 'D:\Support\notes.txt'
+```
 
 ## Building
 
@@ -57,9 +126,19 @@ You need Rust 1.95 or later and the Visual Studio Build Tools (C++ workload).
 ```powershell
 .\scripts\build-release.ps1            # test, lint, build dist\apex-launch.exe
 .\scripts\setup-windows.ps1 -Install   # install for the current user
+.\scripts\build-installer.ps1          # or: an installer to share, dist\apex-launch-<version>-setup.exe
+```
+
+For a smaller program, choose the optional tools (the feature flags above):
+
+```powershell
+.\scripts\build-release.ps1 -Features tool-qr,tool-lock   # only these two
+.\scripts\build-release.ps1 -Features ''                  # none
+cargo build --release -p app-ui --no-default-features --features tool-qr
 ```
 
 - [Building without internet access](docs/offline-build.md)
+- [The installer](docs/installer.md)
 - [Signing and internal certificates](docs/signing.md)
 - [Replacing Windows Search](docs/windows-search-replacement.md)
 
@@ -67,16 +146,19 @@ You need Rust 1.95 or later and the Visual Studio Build Tools (C++ workload).
 
 | Path | Contents |
 | --- | --- |
-| `crates/core-engine` | Index, ranking, routing, math, storage, configuration. No UI code |
+| `crates/core-engine` | Index, ranking, routing, math, storage, configuration, tools (`toolbox`). No UI code |
 | `crates/app-ui` | Window, tray, hotkey, clipboard, Windows integration |
 | `scripts` | Build, vendoring, signing, installation |
+| `installer` | Inno Setup script |
 
 To add a conversion, implement `core_engine::convert::Converter` and register
-it in `Registry::with_defaults`.
+it in `Registry::with_defaults`. To add a tool, write a function that takes an
+`Ask` and returns an `Output`, and list it in `toolbox::SPECS`.
 
 ## How the index stays current
 
-On NTFS drives the change journal (USN) is read once per second, so changes
+On NTFS drives the change journal (USN) is read once per second (every five
+seconds while the window is closed, and at once when it opens), so changes
 made while the app was closed are found at the next start without a rescan.
 Standard users can do this too: Windows hides the file names from them, so the
 app re-lists the affected folder instead. On other drives, or if the journal is
@@ -101,6 +183,11 @@ marks its secrets. Turn the history off with `enabled = false` under
 - Store apps and Settings pages cannot run as administrator; Windows does not
   offer it.
 - The taskbar button is a window that stays minimized, so it appears in Alt+Tab.
+- Windows does not let programs pin themselves to the taskbar. The installer shows
+  how to do it.
+- A scheduled `sleep` needs apex-launch to keep running. A scheduled `shutdown`
+  does not: Windows itself carries it out.
+- `scan` only finds devices on your own network segment.
 - Screen readers cannot read the results yet.
 
 ## License

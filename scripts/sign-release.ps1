@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-  Sign and verify dist\apex-launch.exe, then refresh SHA256SUMS.txt.
+  Sign and verify dist\apex-launch.exe or the installer, then refresh
+  SHA256SUMS.txt.
 .DESCRIPTION
   Enterprise / CA mode, one of:
     -PfxPath code.pfx                     asks for the password
@@ -10,6 +11,9 @@
                                           HSM or token by provider and key name
   Offline mode:
     -Internal                             certificate from create-internal-cert.ps1
+.PARAMETER Installer
+  Sign the newest dist\apex-launch-*-setup.exe instead of the program. Build it
+  after signing the program, so that it contains the signed one.
 .PARAMETER TimestampUrl
   RFC 3161 server. Optional: when it cannot be reached the signature stays
   valid, but only until the certificate expires.
@@ -32,6 +36,7 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Csp')][string]$Csp,
     [Parameter(Mandatory, ParameterSetName = 'Csp')][string]$KeyContainer,
     [Parameter(Mandatory, ParameterSetName = 'Internal')][switch]$Internal,
+    [switch]$Installer,
     [string]$TimestampUrl,
     [switch]$RequireTimestamp,
     [string]$SignTool
@@ -39,7 +44,13 @@ param(
 
 . (Join-Path $PSScriptRoot 'common.ps1')
 
-if (-not (Test-Path -LiteralPath $ExePath)) { throw "$ExePath is missing. Run scripts\build-release.ps1 first." }
+$File = $ExePath
+if ($Installer) {
+    $newest = Get-ChildItem -Path (Join-Path $Dist 'apex-launch-*-setup.exe') | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $newest) { throw 'There is no installer in dist. Run scripts\build-installer.ps1 first.' }
+    $File = $newest.FullName
+}
+if (-not (Test-Path -LiteralPath $File)) { throw "$File is missing. Run scripts\build-release.ps1 first." }
 if ($RequireTimestamp -and -not $TimestampUrl) { throw '-RequireTimestamp needs -TimestampUrl.' }
 
 $tool = Find-SignTool $SignTool
@@ -90,18 +101,18 @@ try {
             $arguments += @('/sha1', $Thumbprint)
             if ($MachineStore) { $arguments += '/sm' }
         }
-        Invoke-Native $tool ($arguments + $ExePath)
+        Invoke-Native $tool ($arguments + $File)
         if ($TimestampUrl) {
             # A separate step, so that an unreachable server costs only the timestamp.
             try {
-                Invoke-Native $tool @('timestamp', '/tr', $TimestampUrl, '/td', 'SHA256', $ExePath)
+                Invoke-Native $tool @('timestamp', '/tr', $TimestampUrl, '/td', 'SHA256', $File)
             } catch {
                 if ($RequireTimestamp) { throw }
                 Write-Warning "No timestamp: $TimestampUrl could not be used. The signature ends with the certificate."
             }
         }
     } else {
-        $options = @{ FilePath = $ExePath; Certificate = $certificate; HashAlgorithm = 'SHA256' }
+        $options = @{ FilePath = $File; Certificate = $certificate; HashAlgorithm = 'SHA256' }
         if ($TimestampUrl) { $options.TimestampServer = $TimestampUrl }
         $result = Set-AuthenticodeSignature @options
         if (-not $result.SignerCertificate) { throw "Signing failed: $($result.StatusMessage)" }
@@ -117,7 +128,7 @@ try {
 # --- Verify -----------------------------------------------------------------
 
 # 1. Integrity and signer. Works offline and without trusting the certificate.
-$signature = Get-AuthenticodeSignature -LiteralPath $ExePath
+$signature = Get-AuthenticodeSignature -LiteralPath $File
 if ($signature.Status -in 'HashMismatch', 'NotSigned') { throw "Verification failed: $($signature.StatusMessage)" }
 if ($signature.SignerCertificate.Thumbprint -ne $Thumbprint) { throw 'Verification failed: signed by a different certificate.' }
 Write-Host "Integrity: file hash matches the signature of $($signature.SignerCertificate.Subject)"
@@ -125,7 +136,7 @@ Write-Host "Integrity: file hash matches the signature of $($signature.SignerCer
 # 2. Trust, by the policy Windows applies to downloads and installers.
 if ($tool) {
     $ErrorActionPreference = 'Continue'
-    & $tool verify /pa /v $ExePath
+    & $tool verify /pa /v $File
     $trusted = $LASTEXITCODE -eq 0
     $ErrorActionPreference = 'Stop'
 } else {

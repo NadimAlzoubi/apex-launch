@@ -13,6 +13,7 @@ use core_engine::keyboard;
 use core_engine::rank::Ranker;
 use core_engine::router::{self, Route};
 use core_engine::store::{Clip, Snippet, Store};
+use core_engine::toolbox;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use parking_lot::{Mutex, RwLock};
 
@@ -25,6 +26,8 @@ pub struct Shared {
     pub converters: RwLock<Registry>,
     /// Set when files or apps changed, so that visible results get refreshed.
     pub changed: Arc<AtomicBool>,
+    /// Whether the window is open, so that nothing is drawn for a hidden one.
+    pub on_screen: Arc<AtomicBool>,
 }
 
 /// What Tab cycles through.
@@ -76,8 +79,18 @@ pub enum Item {
     },
     /// Puts text into the search field.
     Hint {
-        input: &'static str,
-        title: &'static str,
+        input: String,
+    },
+    /// A typed command, as in the Windows "Run" dialog.
+    Run {
+        file: String,
+        arguments: String,
+    },
+    /// Shared, because rows are copied for every frame and one may carry a
+    /// long list of files.
+    Tool {
+        icon: &'static str,
+        row: Arc<toolbox::Row>,
     },
 }
 
@@ -203,47 +216,141 @@ fn all(shared: &Shared, request: &Request, sections: &mut Vec<Section>) {
             push(sections, "Snippets", vec![row]);
         }
         Route::Calculate(_) => {}
+        // The launcher adds the tool itself. The same words may also name a file.
+        Route::Tool { name, query } if !query.contains(['\\', '/', ':']) => {
+            let text = request.input.trim();
+            ordinary(shared, text, &Filter::default(), limit.min(12), Some(name), sections);
+        }
+        // Arguments with a path or a switch: no file is called that.
+        Route::Tool { .. } => {
+            let command = typed_command(shared, request.input.trim());
+            push(sections, "Run", command.into_iter().map(|(row, _)| row).collect());
+        }
         Route::Path(path) => {
             let mut rows: Vec<Row> = browse::list(&path, limit.max(100)).into_iter().map(hit_row).collect();
             // They are all in the folder that was typed.
             rows.iter_mut().skip(1).for_each(|row| row.detail.clear());
+            if let Some((file, arguments)) = browse::command(&request.input, |n| std::env::var(n).ok()) {
+                push(sections, "Run", vec![run_row(file, arguments)]);
+            }
             push(sections, "Browse", rows);
         }
-        Route::Search { text, filter } => {
-            let hits = find(shared, &text, &filter, limit);
-            if !filter.is_empty() {
-                return push(sections, "Results", hits.into_iter().map(hit_row).collect());
-            }
-            let mut groups =
-                ["Apps", "Commands", "Folders", "Files", "Open windows"].map(|title| (title, 0, Vec::new()));
-            for (window, score) in windows(&text) {
-                groups[4].1 = groups[4].1.max(score);
-                groups[4].2.push(window_row(window));
-            }
-            let actions = actions::search(&text).into_iter().filter(|(info, _)| !info.action.opens_tool());
-            for (info, score) in actions.take(2) {
-                groups[1].1 = groups[1].1.max(score);
-                groups[1].2.push(action_row(info));
-            }
-            for hit in hits {
-                let (group, most) = match hit.kind {
-                    Kind::App => (0, 6),
-                    Kind::Folder => (2, 6),
-                    _ => (3, limit),
-                };
-                let (_, best, rows) = &mut groups[group];
-                if rows.len() < most {
-                    *best = (*best).max(hit.score);
-                    rows.push(hit_row(hit));
-                }
-            }
-            // The group holding the best match comes first.
-            groups.sort_by_key(|(_, best, _)| std::cmp::Reverse(*best));
-            for (title, _, rows) in groups {
-                push(sections, title, rows);
-            }
+        Route::Search { text, filter } => ordinary(shared, &text, &filter, limit, None, sections),
+    }
+}
+
+/// Apps, files and everything else with that name. `tool` is the tool that is
+/// already on screen.
+fn ordinary(
+    shared: &Shared,
+    text: &str,
+    filter: &Filter,
+    limit: usize,
+    tool: Option<&str>,
+    sections: &mut Vec<Section>,
+) {
+    let hits = find(shared, text, filter, limit);
+    if !filter.is_empty() {
+        return push(sections, "Results", hits.into_iter().map(hit_row).collect());
+    }
+    let mut last = None;
+    if let Some((row, is_certain)) = typed_command(shared, text) {
+        if is_certain {
+            push(sections, "Run", vec![row]);
+        } else {
+            last = Some(row);
         }
     }
+    let mut groups =
+        ["Apps", "Commands", "Folders", "Files", "Open windows"].map(|title| (title, 0, Vec::new()));
+    for (window, score) in windows(text) {
+        groups[4].1 = groups[4].1.max(score);
+        groups[4].2.push(window_row(window));
+    }
+    let actions = actions::search(text).into_iter().filter(|(info, _)| !info.action.opens_tool());
+    for (info, score) in actions.take(2) {
+        groups[1].1 = groups[1].1.max(score);
+        groups[1].2.push(action_row(info));
+    }
+    for (spec, score) in toolbox::suggest(text).into_iter().filter(|(s, _)| Some(s.name) != tool).take(3) {
+        groups[1].1 = groups[1].1.max(score);
+        groups[1].2.push(hint_row(format!("{} ", spec.name), spec.usage, spec.about));
+    }
+    for hit in hits {
+        let (group, most) = match hit.kind {
+            Kind::App => (0, 6),
+            Kind::Folder => (2, 6),
+            _ => (3, limit),
+        };
+        let (_, best, rows) = &mut groups[group];
+        if rows.len() < most {
+            *best = (*best).max(hit.score);
+            rows.push(hit_row(hit));
+        }
+    }
+    // The group holding the best match comes first.
+    groups.sort_by_key(|(_, best, _)| std::cmp::Reverse(*best));
+    for (title, _, rows) in groups {
+        push(sections, title, rows);
+    }
+    push(sections, "Run", last.into_iter().collect());
+}
+
+/// A program with arguments, or a `shell:` or `ms-settings:` address. The flag
+/// says whether it can hardly mean anything else.
+fn typed_command(shared: &Shared, text: &str) -> Option<(Row, bool)> {
+    let is_address = |prefix: &str| {
+        text.get(..prefix.len()).is_some_and(|p| p.eq_ignore_ascii_case(prefix)) && text.len() > prefix.len()
+    };
+    if ["shell:", "ms-settings:"].into_iter().any(is_address) && !text.contains('"') {
+        let known = shared.indexer.index().read().app(text).is_some();
+        return (!known).then(|| (run_row(text.into(), String::new()), true));
+    }
+    let (file, arguments) = {
+        let index = shared.indexer.index().read();
+        let (app, arguments) = index.command(text)?;
+        (app.program.clone()?, arguments)
+    };
+    if arguments.is_empty() {
+        return None;
+    }
+    let first = text.split(' ').next().unwrap_or_default();
+    let is_certain = arguments.starts_with(['/', '-', '"', '\\', '%'])
+        || arguments.contains(":\\")
+        || [".exe", ".msc", ".cpl"]
+            .iter()
+            .any(|e| first.to_ascii_lowercase().trim_end_matches('"').ends_with(e));
+    Some((run_row(file, arguments), is_certain))
+}
+
+fn run_row(file: String, arguments: String) -> Row {
+    let name = file.rsplit('\\').next().unwrap_or(&file);
+    Row {
+        title: format!("{name} {arguments}").trim_end().to_owned(),
+        detail: if name == file { String::new() } else { file.clone() },
+        highlight: vec![],
+        item: Item::Run { file, arguments },
+    }
+}
+
+fn hint_row(input: impl Into<String>, title: &str, detail: &str) -> Row {
+    Row {
+        title: title.into(),
+        detail: detail.into(),
+        highlight: vec![],
+        item: Item::Hint { input: input.into() },
+    }
+}
+
+/// The result of a tool as a section of the list.
+pub fn tool_section(spec: &toolbox::Spec, output: &toolbox::Output) -> Section {
+    let rows = output.rows.iter().map(|row| Row {
+        title: one_line(&row.title),
+        detail: one_line(&row.detail),
+        highlight: vec![],
+        item: Item::Tool { icon: spec.icon, row: Arc::new(row.clone()) },
+    });
+    Section { title: spec.about, rows: rows.collect() }
 }
 
 fn home(shared: &Shared, sections: &mut Vec<Section>) {
@@ -252,21 +359,16 @@ fn home(shared: &Shared, sections: &mut Vec<Section>) {
     let rows = recent.iter().filter_map(|target| index.describe(target)).take(5).map(hit_row).collect();
     drop(index);
     push(sections, "Recent", rows);
-    let hint = |input, title, detail: &str| Row {
-        title: String::from(title),
-        detail: detail.into(),
-        highlight: vec![],
-        item: Item::Hint { input, title },
-    };
     push(
         sections,
         "Try",
         vec![
-            hint("cb:", "Clipboard history", "cb:"),
-            hint(";", "Snippets", ";name    or  ;name=text to save one"),
-            hint(">", "Commands", "> lock, > restart, …"),
-            hint("~\\", "Browse folders", "~\\  D:\\  %APPDATA%\\"),
-            hint("pdf:", "Search by type", "pdf:  code:  dir:  img:  ext:xlsx"),
+            hint_row("?", "All tools and shortcuts", "port, ip, net, svc, pw, qr, disk, …"),
+            hint_row("cb:", "Clipboard history", "cb:"),
+            hint_row(";", "Snippets", ";name    or  ;name=text to save one"),
+            hint_row(">", "Commands", "> lock, > restart, …"),
+            hint_row("~\\", "Browse folders", "~\\  D:\\  %APPDATA%\\"),
+            hint_row("pdf:", "Search by type", "pdf:  code:  dir:  img:  ext:xlsx"),
         ],
     );
 }
@@ -418,6 +520,7 @@ mod tests {
             store: Mutex::new(Store::in_memory().unwrap()),
             converters: RwLock::default(),
             changed: Arc::default(),
+            on_screen: Arc::default(),
         };
         while shared.indexer.index().read().len() < 2 {
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -447,7 +550,11 @@ mod tests {
         shared.store.lock().add_clip("copied text", 10).unwrap();
         assert_eq!(run("cb:copied", Scope::All), [("Clipboard", "copied text".into())]);
         assert_eq!(run(";x=y", Scope::All), [("Snippets", "Save snippet “x”".into())]);
-        assert_eq!(run("", Scope::All), [("Try", "Clipboard history".into())]);
+        assert_eq!(run("", Scope::All), [("Try", "All tools and shortcuts".into())]);
+        // A tool name leaves room for files with that name.
+        assert!(run("port", Scope::All).iter().any(|(_, title)| title == "report.pdf"));
+        assert_eq!(run(r"disk D:\", Scope::All), []);
+        assert_eq!(run("shell:sendto2", Scope::All)[0], ("Run", "shell:sendto2".into()));
         drop(shared);
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -55,3 +55,8 @@ max_item_kb = 256
 base = "USD"
 as_of = ""
 rates = {}
+
+[tools]
+# File for "note text", for example 'D:\Support\notes.txt' or '%USERPROFILE%\notes.txt'.
+# Empty means notes.txt next to this file.
+notes_file = ""

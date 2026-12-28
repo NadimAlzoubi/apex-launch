@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::index::{App, Source};
+use crate::os::{self, Hive, Key};
 
 /// Name, file below the Windows folder, and other names separated by `|`.
 const TOOLS: &[(&str, &str, &str)] = &[
@@ -48,6 +49,24 @@ const TOOLS: &[(&str, &str, &str)] = &[
     ("Sound Control Panel", r"System32\mmsys.cpl", "mmsys.cpl|audio devices|اجهزة الصوت"),
     ("Internet Options", r"System32\inetcpl.cpl", "inetcpl.cpl|proxy"),
     ("Mouse Properties", r"System32\main.cpl", "main.cpl|pointer|خصائص الماوس"),
+    ("System Properties", r"System32\sysdm.cpl", "sysdm.cpl|computer name|domain|خصائص النظام|اسم الكمبيوتر"),
+    ("Windows Firewall", r"System32\firewall.cpl", "firewall.cpl|جدار الحماية"),
+    ("Date and Time", r"System32\timedate.cpl", "timedate.cpl|clock|التاريخ والوقت"),
+    ("Region", r"System32\intl.cpl", "intl.cpl|formats|المنطقة"),
+    ("Screen Resolution", r"System32\desk.cpl", "desk.cpl|دقة الشاشة"),
+    ("Game Controllers", r"System32\joy.cpl", "joy.cpl|joystick"),
+    ("Security and Maintenance", r"System32\wscui.cpl", "wscui.cpl|action center"),
+    ("Add Hardware Wizard", r"System32\hdwwiz.cpl", "hdwwiz.cpl"),
+    ("User Accounts", r"System32\netplwiz.exe", "netplwiz|auto login|حسابات المستخدمين"),
+    ("Windows Features", r"System32\OptionalFeatures.exe", "optionalfeatures|ميزات ويندوز"),
+    ("ODBC Data Sources", r"System32\odbcad32.exe", "odbcad32|odbc|dsn"),
+    ("Malicious Software Removal Tool", r"System32\MRT.exe", "mrt"),
+    ("Component Services", r"System32\comexp.msc", "comexp.msc|dcom|dcomcnfg"),
+    ("Shared Folders", r"System32\fsmgmt.msc", "fsmgmt.msc|shares|open files|المجلدات المشتركة"),
+    ("Print Management", r"System32\printmanagement.msc", "printmanagement.msc|printers|ادارة الطباعة"),
+    ("Computer Certificates", r"System32\certlm.msc", "certlm.msc|certificates|شهادات"),
+    ("Resultant Set of Policy", r"System32\rsop.msc", "rsop.msc|group policy"),
+    ("TPM Management", r"System32\tpm.msc", "tpm.msc"),
     ("Remote Desktop Connection", r"System32\mstsc.exe", "mstsc|rdp|سطح المكتب البعيد"),
     ("Snipping Tool", r"System32\SnippingTool.exe", "snippingtool|screenshot|لقطة شاشة|قص الشاشة"),
     ("Notepad", r"System32\notepad.exe", "notepad|text editor|المفكرة|مفكرة"),
@@ -106,8 +125,27 @@ const SETTINGS: &[(&str, &str, &str)] = &[
     ("Microphone privacy", "privacy-microphone", "الميكروفون"),
 ];
 
+/// Name, address after `shell:`, and other names separated by `|`.
+const FOLDERS: &[(&str, &str, &str)] = &[
+    ("Startup folder", "startup", "autostart|مجلد بدء التشغيل"),
+    ("Startup folder (all users)", "common startup", "autostart"),
+    ("Send To folder", "sendto", "send to|ارسال الى"),
+    ("Downloads folder", "downloads", "التنزيلات"),
+    ("Fonts folder", "fonts", "الخطوط"),
+    ("Recycle Bin", "recyclebinfolder", "trash|سلة المحذوفات"),
+    ("Printers folder", "printersfolder", "devices and printers|الطابعات"),
+    ("Network connections folder", "connectionsfolder", "adapters"),
+    ("Applications folder", "appsfolder", "installed apps|كل التطبيقات"),
+    ("AppData folder", "appdata", "roaming"),
+    ("Local AppData folder", "local appdata", ""),
+    ("Program Files folder", "programfiles", ""),
+    ("Public folder", "public", ""),
+    ("Start menu folder", "programs", "shortcuts"),
+    ("Screenshots folder", "screenshots", "لقطات الشاشة"),
+];
+
 fn words(keywords: &str) -> Vec<String> {
-    keywords.split('|').map(String::from).collect()
+    keywords.split('|').filter(|k| !k.is_empty()).map(String::from).collect()
 }
 
 /// The tools that exist on this PC, and the Settings pages.
@@ -131,7 +169,56 @@ fn built_in(windows: &Path) -> Vec<App> {
         source: Source::Setting,
         ..App::default()
     });
-    tools.chain(settings).collect()
+    let folders = FOLDERS.iter().map(|(name, address, keywords)| App {
+        name: (*name).into(),
+        target: format!("shell:{address}"),
+        keywords: words(&format!("shell:{address}|{address}|{keywords}")),
+        source: Source::Folder,
+        ..App::default()
+    });
+    let mut all: Vec<App> = tools.chain(settings).chain(folders).collect();
+    all.extend(consoles(windows, &all));
+    all
+}
+
+/// The remaining `.msc` and `.cpl` files in System32, under their file names.
+fn consoles(windows: &Path, known: &[App]) -> Vec<App> {
+    let known: HashSet<String> = known.iter().map(|a| a.target.to_lowercase()).collect();
+    let files = std::fs::read_dir(windows.join("System32")).into_iter().flatten().flatten();
+    files
+        .map(|f| f.path())
+        .filter(|p| {
+            p.extension().is_some_and(|e| e.eq_ignore_ascii_case("msc") || e.eq_ignore_ascii_case("cpl"))
+        })
+        .filter_map(|p| Some((p.file_name()?.to_str()?.to_owned(), p.to_str()?.to_owned())))
+        .filter(|(_, target)| !known.contains(&target.to_lowercase()))
+        .map(|(name, target)| App {
+            keywords: vec![name.clone()],
+            name,
+            program: Some(target.clone()),
+            target,
+            source: Source::Tool,
+            ..App::default()
+        })
+        .collect()
+}
+
+/// Programs that installers registered for the "Run" dialog: the name to type
+/// and the file.
+pub fn registered() -> Vec<(String, PathBuf)> {
+    let root = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths";
+    let mut found = Vec::new();
+    for hive in [Hive::User, Hive::Machine] {
+        for name in Key::open(hive, root).map(|k| k.subkeys()).unwrap_or_default() {
+            let file = Key::open(hive, &format!(r"{root}\{name}")).and_then(|k| k.value("")?.text());
+            let Some(file) = file else { continue };
+            let file = os::expand_variables(file.trim().trim_matches('"'), |n| std::env::var(n).ok());
+            if Path::new(&file).is_absolute() && Path::new(&file).is_file() {
+                found.push((name, file.into()));
+            }
+        }
+    }
+    found
 }
 
 /// Programs in the given folders. The first of several with one name wins, as
@@ -167,7 +254,12 @@ fn commands(folders: impl Iterator<Item = PathBuf>) -> Vec<App> {
 
 /// Everything that can be started by name: the installed apps first, each
 /// other program only when nothing before it starts the same thing.
-pub fn complete(installed: Vec<App>, windows: &Path, path: impl Iterator<Item = PathBuf>) -> Vec<App> {
+pub fn complete(
+    installed: Vec<App>,
+    windows: &Path,
+    registered: Vec<(String, PathBuf)>,
+    path: impl Iterator<Item = PathBuf>,
+) -> Vec<App> {
     let mut apps = installed;
     for app in &mut apps {
         // "winword" should find Word. With arguments, the program is only a
@@ -192,6 +284,24 @@ pub fn complete(installed: Vec<App>, windows: &Path, path: impl Iterator<Item = 
             None => apps.push(tool),
         }
     }
+    for (name, file) in registered {
+        let stem = Path::new(&name).file_stem().map_or(name.clone(), |s| s.to_string_lossy().into_owned());
+        let target = file.to_string_lossy().into_owned();
+        let command = App {
+            name: stem.clone(),
+            program: Some(target.clone()),
+            target,
+            source: Source::Command,
+            ..App::default()
+        };
+        match apps.iter_mut().find(|app| same_program(app, &command)) {
+            Some(app) if !app.keywords.iter().any(|k| k.eq_ignore_ascii_case(&stem)) => {
+                app.keywords.push(stem)
+            }
+            Some(_) => {}
+            None => apps.push(command),
+        }
+    }
     let known: HashSet<String> = apps
         .iter()
         .filter(|a| a.arguments.is_empty())
@@ -214,7 +324,9 @@ mod tests {
         let root = std::env::temp_dir().join(format!("apex-tools-{test}-{}", std::process::id()));
         let system = root.join("System32");
         std::fs::create_dir_all(&system).unwrap();
-        for file in ["cmd.exe", "services.msc", "ipconfig.exe", "notes.txt", "mstsc.exe"] {
+        for file in
+            ["cmd.exe", "services.msc", "ipconfig.exe", "notes.txt", "mstsc.exe", "odd.msc", "odd.cpl"]
+        {
             std::fs::write(system.join(file), "").unwrap();
         }
         let installed = vec![
@@ -233,7 +345,16 @@ mod tests {
             },
         ];
         let mut index = Index::default();
-        index.set_apps(complete(installed, &root, [system, PathBuf::from("relative")].into_iter()));
+        let registered = vec![
+            ("rdclient.exe".into(), system.join("mstsc.exe")),
+            ("tool.exe".into(), root.join("Tool App.exe")),
+        ];
+        index.set_apps(complete(
+            installed,
+            &root,
+            registered,
+            [system, PathBuf::from("relative")].into_iter(),
+        ));
         (index, root)
     }
 
@@ -263,6 +384,44 @@ mod tests {
         let hits = index.search(&text, &filter, 10, &HashMap::new());
         assert_eq!(hits.iter().map(|h| &*h.name).collect::<Vec<_>>(), ["Remote Desktop"]);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn run_targets_are_found() {
+        let (index, root) = index("run");
+        for (query, name) in [
+            ("shell:startup", "Startup folder"),
+            ("shell:sendto", "Send To folder"),
+            ("odd.msc", "odd.msc"),
+            ("odd.cpl", "odd.cpl"),
+            ("tool", "tool"),
+            ("rdclient", "Remote Desktop"),
+        ] {
+            assert_eq!(first(&index, query).as_deref(), Some(name), "{query}");
+        }
+        let (filter, text) = parse("services.msc");
+        let hit = index.search(&text, &filter, 1, &HashMap::new()).remove(0);
+        assert_eq!(hit.detail, "services.msc · management console");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn typed_commands_with_arguments() {
+        let (index, root) = index("command");
+        let run = |line| index.command(line).map(|(app, arguments)| (app.name.clone(), arguments));
+        assert_eq!(run("mstsc /v:server 1"), Some(("Remote Desktop".into(), "/v:server 1".into())));
+        assert_eq!(run("IPCONFIG.EXE /all"), Some(("ipconfig".into(), "/all".into())));
+        assert_eq!(run("\"cmd\" /c x"), Some(("Command Prompt".into(), "/c x".into())));
+        assert_eq!(run("services.msc"), Some(("Services".into(), String::new())));
+        for other in ["", "\"cmd", "report 2026", "ipconf /all", "wifi x"] {
+            assert_eq!(run(other), None, "{other}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn registered_programs_exist() {
+        assert!(registered().iter().all(|(name, file)| !name.is_empty() && file.is_file()));
     }
 
     #[test]

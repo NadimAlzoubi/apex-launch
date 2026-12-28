@@ -1,7 +1,10 @@
 //! What can be done with one result (Ctrl+K or right-click).
 
+use std::borrow::Cow;
+
 use core_engine::filters::Kind;
 use core_engine::index::App;
+use core_engine::toolbox::Effect;
 
 use crate::search::{Item, Row};
 use crate::win::shell;
@@ -23,11 +26,13 @@ pub enum Choice {
     SaveAsSnippet,
     CloseWindow,
     Remove,
+    /// One of the extra choices of a tool result.
+    Tool(usize),
 }
 
 pub struct Entry {
     pub choice: Choice,
-    pub label: &'static str,
+    pub label: Cow<'static, str>,
     /// The shortcut that does the same without the menu.
     pub keys: &'static str,
 }
@@ -43,7 +48,7 @@ impl Menu {
     /// thing to do anyway.
     pub fn of(row: &Row, app: Option<&App>, recent: bool) -> Option<Self> {
         let mut entries = Vec::new();
-        let mut add = |choice, label, keys| entries.push(Entry { choice, label, keys });
+        let mut add = |choice, label, keys| entries.push(Entry { choice, label: Cow::Borrowed(label), keys });
         match &row.item {
             Item::Hit(hit) => {
                 let is_app = hit.kind == Kind::App;
@@ -92,6 +97,25 @@ impl Menu {
                 add(Choice::Default, "Paste", "Enter");
                 add(Choice::CopyText, "Copy", "Shift Enter");
                 add(Choice::Remove, "Remove", "Shift Del");
+            }
+            Item::Tool { row, .. } => {
+                if row.effect != Effect::Nothing {
+                    add(Choice::Default, row.verb, "Enter");
+                }
+                // The same thing twice would only be confusing.
+                let others = row.more.iter().enumerate().filter(|(_, more)| more.effect != row.effect);
+                entries.extend(others.map(|(at, more)| Entry {
+                    choice: Choice::Tool(at),
+                    label: Cow::Owned(more.label.clone()),
+                    keys: "",
+                }));
+                if entries.is_empty() {
+                    return None;
+                }
+            }
+            Item::Run { .. } => {
+                add(Choice::Default, "Run", "Enter");
+                add(Choice::Admin, "Run as administrator", "Ctrl Shift Enter");
             }
             Item::Answer(_) | Item::Action(_) | Item::SaveSnippet { .. } | Item::Hint { .. } => return None,
         }

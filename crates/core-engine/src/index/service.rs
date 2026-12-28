@@ -19,6 +19,8 @@ use super::{Change, Index};
 use crate::config::IndexConfig;
 
 const POLL: Duration = Duration::from_millis(1000);
+/// While nobody is looking. Changes wait in the journal or queue meanwhile.
+const POLL_IDLE: Duration = Duration::from_secs(5);
 const SAVE_EVERY: Duration = Duration::from_secs(300);
 /// For roots that can be neither journaled nor watched.
 const RESCAN_EVERY: Duration = Duration::from_secs(900);
@@ -43,6 +45,7 @@ pub enum Status {
 enum Command {
     Rebuild,
     Configure(IndexConfig),
+    Active(bool),
     Shutdown,
 }
 
@@ -71,6 +74,7 @@ impl Indexer {
         });
         let (commands, receiver) = unbounded();
         let mut worker = Worker {
+            active: true,
             shared: shared.clone(),
             scope: Scope::new(config),
             use_journal: config.use_usn_journal,
@@ -106,6 +110,12 @@ impl Indexer {
         self.send(Command::Configure(config));
     }
 
+    /// Say whether results are on screen. Becoming active catches up at once.
+    pub fn set_active(&self, active: bool) {
+        // Not through `send`: this must not cancel a scan.
+        let _ = self.commands.send(Command::Active(active));
+    }
+
     fn send(&self, command: Command) {
         // Queue first, so the worker never sees a cancelled scan without a reason.
         let _ = self.commands.send(command);
@@ -123,6 +133,7 @@ impl Drop for Indexer {
 }
 
 struct Worker {
+    active: bool,
     shared: Arc<Shared>,
     scope: Scope,
     use_journal: bool,
@@ -194,7 +205,13 @@ impl Worker {
         let last_scan = last_save;
         let mut unsaved = false;
         loop {
-            match self.commands.recv_timeout(POLL) {
+            match self.commands.recv_timeout(if self.active { POLL } else { POLL_IDLE }) {
+                Ok(Command::Active(active)) => {
+                    self.active = active;
+                    if !active {
+                        continue;
+                    }
+                }
                 Ok(Command::Rebuild) => return true,
                 Ok(Command::Configure(config)) => {
                     self.scope = Scope::new(&config);
@@ -440,6 +457,14 @@ mod tests {
         fs::rename(files.join("sub"), files.join("renamed")).unwrap();
         wait_until("renamed folder", || has(&indexer, "renamed") && !has(&indexer, "sub"));
         wait_until("contents of the renamed folder", || has(&indexer, "created.txt"));
+        // Out of sight, and caught up with as soon as it is needed.
+        indexer.set_active(false);
+        fs::write(files.join("hidden.txt"), "").unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        indexer.set_active(true);
+        let start = Instant::now();
+        wait_until("change made while inactive", || has(&indexer, "hidden.txt"));
+        assert!(start.elapsed() < POLL_IDLE / 2);
         fs::remove_file(files.join("before.txt")).unwrap();
         wait_until("deleted file", || !has(&indexer, "before.txt"));
 

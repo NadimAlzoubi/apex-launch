@@ -1,17 +1,21 @@
 //! Launcher state: reacts to keys, host events and search results.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use core_engine::actions::Action;
+use core_engine::actions::{self, Action};
 use core_engine::config::{ClipboardConfig, Config, Hotkey, ReducedMotion};
 use core_engine::convert::Registry;
-use core_engine::filters::Kind;
+use core_engine::filters::{Filter, Kind};
 use core_engine::index::service::Indexer;
 use core_engine::index::{App, Hit};
 use core_engine::router::{self, Route};
 use core_engine::store::Store;
+use core_engine::toolbox::{self, Done, Effect, Environment, Output, Question, Reply, Spec, Task, Toolbox};
+use core_engine::{browse, keyboard, os, snippets};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui::{self, Key, Modifiers, ViewportCommand};
 use parking_lot::{Mutex, RwLock};
@@ -46,10 +50,29 @@ pub enum Mode {
     Admin,
 }
 
-/// A destructive action waiting for an answer. Starts on "Cancel".
+/// Something destructive waiting for an answer. Starts on "Cancel".
 pub struct Confirm {
-    pub action: Action,
+    pub question: Question,
     pub accept: bool,
+    pending: Pending,
+}
+
+#[derive(Clone)]
+enum Pending {
+    Action(Action),
+    Task(Task),
+    Command { file: String, arguments: String, mode: Mode },
+}
+
+/// The tool that the input calls.
+pub(crate) struct Running {
+    pub spec: &'static Spec,
+    /// `None` until it has something to show.
+    pub output: Option<Output>,
+    query: String,
+    started: bool,
+    /// Read with the other keyboard layout, so it may be a wrong guess.
+    guessed: Option<String>,
 }
 
 pub struct Launcher {
@@ -60,6 +83,8 @@ pub struct Launcher {
     reports: Sender<Event>,
     requests: Sender<Request>,
     responses: Receiver<Response>,
+    toolbox: Toolbox,
+    replies: Receiver<Reply>,
     clipboard_config: Arc<Mutex<ClipboardConfig>>,
     config: Config,
 
@@ -71,6 +96,13 @@ pub struct Launcher {
     pub(crate) edit: Edit,
     pub(crate) scope: Scope,
     pub(crate) sections: Vec<Section>,
+    /// What the search found, without the tool.
+    results: Vec<Section>,
+    pub(crate) tool: Option<Running>,
+    /// Enter was pressed before the tool had anything to show.
+    enter_early: bool,
+    /// Hidden frames left in which the window may still be about to appear.
+    first_frames: u8,
     pub(crate) selected: usize,
     pub(crate) corrected: Option<String>,
     pub(crate) confirm: Option<Confirm>,
@@ -109,20 +141,32 @@ impl Launcher {
             Store::in_memory()
         });
         let changed = Arc::new(AtomicBool::new(false));
-        let (wake, flag) = (ctx.clone(), changed.clone());
+        let on_screen = Arc::new(AtomicBool::new(false));
+        let (wake, flag, seen) = (ctx.clone(), changed.clone(), on_screen.clone());
         let shared = Arc::new(Shared {
             indexer: Indexer::start(&config.index, data.join("index.bin"), move || {
                 flag.store(true, Ordering::Relaxed);
-                wake.request_repaint();
+                // Files change all the time; a hidden window does not care.
+                if seen.load(Ordering::Relaxed) {
+                    wake.request_repaint();
+                }
             }),
             store: Mutex::new(store.map_err(|e| e.to_string())?),
             converters: RwLock::new(Registry::with_defaults(&config.currency)),
             changed,
+            on_screen,
         });
+        shared.indexer.set_active(false);
         load_apps(&shared);
 
         let wake = ctx.clone();
         let (requests, responses) = search::start(shared.clone(), move || wake.request_repaint());
+        let (sender, replies) = unbounded();
+        let wake = ctx.clone();
+        let toolbox = Toolbox::new(environment(&shared, &config), move |reply| {
+            let _ = sender.send(reply);
+            wake.request_repaint();
+        });
         let clipboard_config = Arc::new(Mutex::new(config.clipboard.clone()));
         let (sender, events) = unbounded();
         let reports = sender.clone();
@@ -161,6 +205,8 @@ impl Launcher {
             reports,
             requests,
             responses,
+            toolbox,
+            replies,
             clipboard_config,
             text: TextEngine::new(),
             theme: Theme::new(&config.appearance),
@@ -170,6 +216,10 @@ impl Launcher {
             edit: Edit::default(),
             scope: Scope::All,
             sections: Vec::new(),
+            results: Vec::new(),
+            tool: None,
+            enter_early: false,
+            first_frames: 3,
             selected: 0,
             corrected: None,
             confirm: None,
@@ -204,6 +254,8 @@ impl Launcher {
             }
             self.had_focus = false;
             self.visible = true;
+            self.shared.on_screen.store(true, Ordering::Relaxed);
+            self.shared.indexer.set_active(true);
             let animate = match self.config.appearance.reduced_motion {
                 ReducedMotion::System => win::animations_enabled(),
                 ReducedMotion::On => false,
@@ -218,7 +270,16 @@ impl Launcher {
     }
 
     pub(crate) fn hide(&mut self, ctx: &egui::Context) {
+        // Nothing keeps running or measuring behind a hidden window.
+        self.toolbox.close();
+        if self.tool.take().is_some() {
+            self.sections.clear();
+            self.confirm = None;
+            self.menu = None;
+        }
         self.visible = false;
+        self.shared.on_screen.store(false, Ordering::Relaxed);
+        self.shared.indexer.set_active(false);
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
     }
 
@@ -227,6 +288,58 @@ impl Launcher {
         self.generation += 1;
         self.selected = 0;
         self.request();
+        self.call_tool(false);
+    }
+
+    /// Run the tool named by the input, if there is one. `started` allows its
+    /// slow part.
+    fn call_tool(&mut self, started: bool) {
+        self.enter_early = false;
+        let input = self.edit.text().trim();
+        let guess = || {
+            let readings = keyboard::other_layout(input);
+            readings.into_iter().find(|i| i.is_ascii() && toolbox::parse(i).is_some())
+        };
+        let guessed = if toolbox::parse(input).is_none() { guess() } else { None };
+        let call = toolbox::parse(guessed.as_deref().unwrap_or(input)).filter(|_| self.scope == Scope::All);
+        let Some((spec, query)) = call else {
+            if self.tool.take().is_some() {
+                self.toolbox.cancel();
+            }
+            return;
+        };
+        let query = query.to_owned();
+        self.toolbox.ask(self.generation, spec, &query, started);
+        self.tool = Some(Running { spec, output: None, query, started, guessed });
+    }
+
+    /// Run the current tool again, keeping what it shows until it answers.
+    fn repeat_tool(&mut self) {
+        if let Some(tool) = &self.tool {
+            self.toolbox.ask(self.generation, tool.spec, &tool.query, tool.started);
+        }
+    }
+
+    /// Put the tool and the search results together.
+    fn arrange(&mut self) {
+        self.sections = match &self.tool {
+            None => self.results.clone(),
+            // Keep the old list for the few milliseconds until it answers.
+            Some(Running { output: None, .. }) => return,
+            Some(Running { spec, output: Some(output), guessed, .. }) => {
+                let tool = search::tool_section(spec, output);
+                let mut sections = if output.picture.is_some() { Vec::new() } else { self.results.clone() };
+                let last = output.hint || (guessed.is_some() && !sections.is_empty());
+                if guessed.is_some() && sections.is_empty() {
+                    self.corrected.clone_from(guessed);
+                }
+                if !tool.rows.is_empty() {
+                    sections.insert(if last { sections.len() } else { 0 }, tool);
+                }
+                sections
+            }
+        };
+        self.selected = self.selected.min(self.rows().count().saturating_sub(1));
     }
 
     fn request(&self) {
@@ -259,6 +372,7 @@ impl Launcher {
                 Event::Toggle | Event::Show | Event::TaskbarButton => self.show(ctx),
                 Event::Launched if self.visible => self.hide(ctx),
                 Event::Launched => {}
+                Event::TaskDone(task, result) => self.task_done(ctx, &task, result),
                 Event::SetTaskbarButton(shown) => match crate::save_flag("taskbar_button", shown) {
                     Ok(()) => {
                         self.config.taskbar_button = shown;
@@ -291,16 +405,41 @@ impl Launcher {
         while let Ok(response) = self.responses.try_recv() {
             // Results for older input would flash on screen.
             if response.generation == self.generation {
-                self.sections = response.sections;
+                self.results = response.sections;
                 self.corrected = response.corrected;
-                self.selected = self.selected.min(self.rows().count().saturating_sub(1));
+                self.arrange();
+            }
+        }
+        while let Ok(reply) = self.replies.try_recv() {
+            let current = reply.generation == self.generation && self.visible;
+            if let Some(tool) = self.tool.as_mut().filter(|_| current) {
+                tool.output = Some(reply.output);
+                self.arrange();
+                if std::mem::take(&mut self.enter_early) {
+                    self.run_selected(ctx, Mode::Open);
+                }
             }
         }
     }
 
     pub(crate) fn run_selected(&mut self, ctx: &egui::Context, mode: Mode) {
+        if self.tool.as_ref().is_some_and(|t| t.output.is_none()) {
+            // The list still belongs to earlier input.
+            self.enter_early = true;
+            return;
+        }
         let Some(item) = self.selected_item().cloned() else { return };
         match item {
+            Item::Tool { row, .. } => self.apply(ctx, row.effect.clone()),
+            Item::Run { file, arguments } => match actions::command_risk(&file) {
+                Some((ask, button)) => {
+                    let detail = format!("{file} {arguments}");
+                    let question = Question { ask: ask.into(), detail, button };
+                    let pending = Pending::Command { file, arguments, mode };
+                    self.confirm = Some(Confirm { question, accept: false, pending });
+                }
+                None => self.run_command(ctx, &file, &arguments, mode),
+            },
             Item::Answer(value) => {
                 self.copy(&value, "Copied result");
                 self.hide(ctx);
@@ -326,16 +465,7 @@ impl Launcher {
                     win::log(&format!("usage not saved: {e}"));
                 }
                 if mode == Mode::Admin {
-                    // Stay until the prompt is up: Windows only brings it to the
-                    // front for the program the user is working in.
-                    let launch = launch.elevate(self.window);
-                    let (reports, wake) = (self.reports.clone(), ctx.clone());
-                    return self.in_background(move || {
-                        let result = launch.run();
-                        let _ = reports.send(Event::Launched);
-                        wake.request_repaint();
-                        result
-                    });
+                    return self.launch_elevated(ctx, launch);
                 }
                 self.hide(ctx);
                 self.in_background(move || match file {
@@ -348,14 +478,23 @@ impl Launcher {
                 self.hide(ctx);
             }
             Item::Action(action) if action.info().confirm.is_some() => {
-                self.confirm = Some(Confirm { action, accept: false });
+                let info = action.info();
+                let question = Question {
+                    ask: info.confirm.unwrap_or_default().into(),
+                    detail: String::new(),
+                    button: info.title,
+                };
+                self.confirm = Some(Confirm { question, accept: false, pending: Pending::Action(action) });
             }
             Item::Action(action) => self.perform(ctx, action),
             Item::Clip(clip) => {
                 let _ = self.shared.store.lock().touch_clip(clip.id);
                 self.deliver(ctx, &clip.text, mode);
             }
-            Item::Snippet(snippet) => self.deliver(ctx, &snippet.body, mode),
+            Item::Snippet(snippet) => {
+                let text = self.expand_snippet(&snippet.body);
+                self.deliver(ctx, &text, mode);
+            }
             Item::SaveSnippet { name, body } => {
                 let saved = self.shared.store.lock().save_snippet(&name, &body);
                 match saved {
@@ -367,10 +506,163 @@ impl Launcher {
                     Err(e) => self.set_notice(format!("Could not save: {e}")),
                 }
             }
-            Item::Hint { input, .. } => {
-                self.edit.set(input);
+            Item::Hint { input } => {
+                self.edit.set(&input);
                 self.refresh();
             }
+        }
+    }
+
+    fn run_command(&mut self, ctx: &egui::Context, file: &str, arguments: &str, mode: Mode) {
+        let launch = shell::start_with(file, arguments);
+        if mode == Mode::Admin {
+            return self.launch_elevated(ctx, launch);
+        }
+        self.hide(ctx);
+        self.in_background(move || launch.run());
+    }
+
+    /// Start with an administrator prompt.
+    fn launch_elevated(&self, ctx: &egui::Context, launch: shell::Launch) {
+        // Stay until the prompt is up: Windows only brings it to the front for
+        // the program the user is working in.
+        let launch = launch.elevate(self.window);
+        let (reports, wake) = (self.reports.clone(), ctx.clone());
+        self.in_background(move || {
+            let result = launch.run();
+            let _ = reports.send(Event::Launched);
+            wake.request_repaint();
+            result
+        });
+    }
+
+    fn expand_snippet(&self, body: &str) -> String {
+        let clipboard =
+            snippets::wants_clipboard(body).then(|| clipboard::text(self.host.window())).flatten();
+        snippets::expand(body, &os::Moment::now(), &clipboard.unwrap_or_default())
+    }
+
+    /// Carry out what a tool offers.
+    fn apply(&mut self, ctx: &egui::Context, effect: Effect) {
+        match effect {
+            Effect::Nothing => {}
+            Effect::Copy(text) => {
+                self.copy(&text, "Copied");
+                self.hide(ctx);
+            }
+            Effect::CopySecret(text) => {
+                let copied = clipboard::set_secret(self.host.window(), &text);
+                self.set_notice(if copied { "Copied" } else { CLIPBOARD_BUSY });
+                self.hide(ctx);
+            }
+            Effect::CopyPicture(picture) => {
+                let copied = clipboard::set_picture(self.host.window(), &picture);
+                self.set_notice(if copied { "Copied" } else { CLIPBOARD_BUSY });
+                self.hide(ctx);
+            }
+            Effect::Open(target) => {
+                self.hide(ctx);
+                self.in_background(move || shell::open_file(&target).run());
+            }
+            Effect::Reveal(path) => {
+                self.hide(ctx);
+                self.in_background(move || shell::reveal(&path));
+            }
+            Effect::Input(text) => {
+                self.edit.set(&text);
+                self.refresh();
+                // "disk D:\x" continues at once; "disk " waits for a folder.
+                if !text.ends_with(' ') {
+                    self.call_tool(true);
+                }
+            }
+            Effect::Start => {
+                self.selected = 0;
+                self.call_tool(true);
+            }
+            Effect::Program { file, arguments, admin } => {
+                let launch = shell::program(&file, &arguments);
+                if admin {
+                    return self.launch_elevated(ctx, launch);
+                }
+                self.hide(ctx);
+                self.in_background(move || launch.run());
+            }
+            Effect::Do(task) => match task.question() {
+                Some(question) => {
+                    self.confirm = Some(Confirm { question, accept: false, pending: Pending::Task(task) });
+                }
+                None => self.start_task(ctx, task),
+            },
+        }
+    }
+
+    /// Run a task in the background; as administrator when Windows wants that.
+    fn start_task(&mut self, ctx: &egui::Context, task: Task) {
+        self.set_notice("Working…");
+        let (reports, wake, window) = (self.reports.clone(), ctx.clone(), self.window);
+        self.in_background(move || {
+            let result = match task.execute() {
+                Ok(done) => Ok(done),
+                Err(failure) => {
+                    match task.arguments().filter(|_| failure.is_denied() && !os::is_elevated()) {
+                        Some(arguments) => shell::run_task_elevated(&arguments, window)
+                            .map(|()| Done { message: "Done, as administrator".into(), then: None }),
+                        None => Err(failure.message),
+                    }
+                }
+            };
+            let _ = reports.send(Event::TaskDone(task, result));
+            wake.request_repaint();
+            Ok(())
+        });
+    }
+
+    fn task_done(&mut self, ctx: &egui::Context, task: &Task, result: Result<Done, String>) {
+        let (message, then) = match &result {
+            Ok(done) => (&done.message, done.then.clone()),
+            Err(message) => (message, None),
+        };
+        if self.visible {
+            self.set_notice(message.clone());
+        } else if result.is_ok() {
+            self.host.inform(message);
+        } else {
+            self.host.notify(message);
+        }
+        if let Some(effect) = then {
+            return self.apply(ctx, effect);
+        }
+        if result.is_err() || !self.visible {
+            return;
+        }
+        match task {
+            // Saving the same note twice would be the next Enter.
+            Task::SaveNote { .. } => {
+                self.edit.set("note ");
+                self.refresh();
+            }
+            Task::DeleteEmpty { .. } => self.repeat_tool(),
+            // A long search is not repeated for one change.
+            _ => match self.tool.as_mut().filter(|t| t.started) {
+                Some(Running { output: Some(output), .. }) => {
+                    let done = Effect::Do(task.clone());
+                    output.rows.retain(|r| r.effect != done && r.more.iter().all(|c| c.effect != done));
+                    self.arrange();
+                }
+                _ => self.repeat_tool(),
+            },
+        }
+    }
+
+    pub(crate) fn accept_confirm(&mut self, ctx: &egui::Context) {
+        match self.confirm.take().map(|c| c.pending) {
+            Some(Pending::Action(action)) => self.perform(ctx, action),
+            Some(Pending::Task(task)) => self.start_task(ctx, task),
+            Some(Pending::Command { file, arguments, mode }) => {
+                self.run_command(ctx, &file, &arguments, mode)
+            }
+            None => {}
         }
     }
 
@@ -400,6 +692,13 @@ impl Launcher {
             Some(Item::Window(window)) if choice == Choice::CloseWindow => {
                 switcher::close(window.id);
                 self.hide(ctx);
+            }
+            Some(Item::Tool { row, .. }) => {
+                if let Choice::Tool(at) = choice
+                    && let Some(more) = row.more.get(at)
+                {
+                    self.apply(ctx, more.effect.clone());
+                }
             }
             Some(Item::Hit(hit)) => {
                 let file = self.app_of(&hit).map_or(Some(hit.path.clone()), |a| a.program);
@@ -497,6 +796,7 @@ impl Launcher {
         self.theme = Theme::new(&config.appearance);
         *self.shared.converters.write() = Registry::with_defaults(&config.currency);
         *self.clipboard_config.lock() = config.clipboard.clone();
+        *self.toolbox.environment().notes.lock() = notes_file(&config);
         if config.hotkey != self.config.hotkey {
             self.host.set_hotkey(parse_hotkey(&config));
         }
@@ -528,7 +828,16 @@ impl Launcher {
             Some(Item::Window(window)) => (window.title.clone(), "Copied title"),
             Some(Item::Answer(value)) => (value.clone(), "Copied result"),
             Some(Item::Clip(clip)) => (clip.text.clone(), "Copied"),
-            Some(Item::Snippet(snippet)) => (snippet.body.clone(), "Copied"),
+            Some(Item::Snippet(snippet)) => (self.expand_snippet(&snippet.body), "Copied"),
+            Some(Item::Run { file, arguments }) => (format!("{file} {arguments}"), "Copied command"),
+            Some(Item::Tool { row, .. }) => match &row.effect {
+                Effect::CopySecret(text) => {
+                    let copied = clipboard::set_secret(self.host.window(), text);
+                    return self.set_notice(if copied { "Copied" } else { CLIPBOARD_BUSY });
+                }
+                Effect::Copy(text) => (text.clone(), "Copied"),
+                _ => (row.title.clone(), "Copied"),
+            },
             _ => return,
         };
         self.copy(&text, message);
@@ -609,8 +918,7 @@ impl Launcher {
             // A held Enter must not run straight through the question.
             Key::Enter if !repeat => {
                 if confirm.accept {
-                    let action = confirm.action;
-                    self.perform(ctx, action);
+                    self.accept_confirm(ctx);
                 } else {
                     self.confirm = None;
                 }
@@ -633,6 +941,10 @@ impl Launcher {
             }
             _ => {}
         }
+    }
+
+    fn tool_has_options(&self) -> bool {
+        matches!(self.selected_item(), Some(Item::Tool { row, .. }) if !row.more.is_empty())
     }
 
     /// While browsing, continue the typed path with the selected entry.
@@ -677,6 +989,7 @@ impl Launcher {
                 },
             ),
             Key::Tab if !shift && self.complete_path() => {}
+            Key::Tab if !shift && self.tool_has_options() => self.open_menu(),
             Key::Tab => {
                 self.scope = self.scope.next(shift);
                 self.refresh();
@@ -739,8 +1052,12 @@ impl eframe::App for Launcher {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if !self.visible {
-            // Also covers the very first frame of a hidden start.
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            // eframe shows the window after its first frame, so ask again until
+            // it is gone, and then stop: every command causes another frame.
+            if self.first_frames > 0 || win::is_shown(self.window) {
+                self.first_frames = self.first_frames.saturating_sub(1);
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            }
             return;
         }
         if std::mem::take(&mut self.needs_focus) {
@@ -768,6 +1085,20 @@ impl eframe::App for Launcher {
 fn parse_hotkey(config: &Config) -> Hotkey {
     // Config::parse has validated it; the default covers a rejected file.
     config.hotkey.parse().unwrap_or(Hotkey { modifiers: 1, key: 0x20 })
+}
+
+fn notes_file(config: &Config) -> PathBuf {
+    let beside = || win::config_path().with_file_name("notes.txt");
+    browse::expand(&config.tools.notes_file, |n| std::env::var(n).ok()).map_or_else(beside, PathBuf::from)
+}
+
+fn environment(shared: &Arc<Shared>, config: &Config) -> Environment {
+    let shared = shared.clone();
+    let find = move |name: &str| {
+        let hits = shared.indexer.index().read().search(name, &Filter::default(), 30, &HashMap::new());
+        hits.into_iter().filter(|h| h.kind != Kind::App).take(6).map(|h| h.path).collect()
+    };
+    Environment { find: Box::new(find), notes: Mutex::new(notes_file(config)) }
 }
 
 /// Read the installed apps in the background; it takes a few hundred ms.

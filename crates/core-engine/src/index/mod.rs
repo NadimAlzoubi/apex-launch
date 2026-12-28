@@ -50,7 +50,9 @@ pub enum Source {
     Tool,
     /// `target` is an `ms-settings:` address.
     Setting,
-    /// Found on `PATH`; `target` is a file.
+    /// `target` is a `shell:` address of a special folder.
+    Folder,
+    /// Found on `PATH` or registered as an app path; `target` is a file.
     Command,
 }
 
@@ -71,7 +73,17 @@ impl App {
     fn detail(&self) -> String {
         match self.source {
             Source::Installed => String::new(),
-            Source::Tool => "Windows tool".into(),
+            Source::Tool => {
+                // The name to type in the Windows "Run" dialog as well.
+                let file = split_path(&self.target).map_or("", |(_, file)| file);
+                let what = match file.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).as_deref() {
+                    Some("msc") => "management console",
+                    Some("cpl") => "Control Panel",
+                    _ => "Windows tool",
+                };
+                if self.name.eq_ignore_ascii_case(file) { what.into() } else { format!("{file} · {what}") }
+            }
+            Source::Folder => self.target.clone(),
             Source::Setting => "Settings".into(),
             Source::Command => split_path(&self.target).map_or("", |(folder, _)| folder).into(),
         }
@@ -158,6 +170,22 @@ impl Index {
 
     pub fn set_apps(&mut self, apps: Vec<App>) {
         self.apps = apps;
+    }
+
+    /// A typed command such as `mstsc /v:server`: the program, and the rest.
+    pub fn command(&self, line: &str) -> Option<(&App, String)> {
+        let (name, arguments) = match line.trim().strip_prefix('"') {
+            Some(rest) => rest.split_once('"')?,
+            None => line.trim().split_once(' ').unwrap_or((line.trim(), "")),
+        };
+        let matches = |app: &App| {
+            let program = app.program.as_deref().filter(|_| app.arguments.is_empty())?;
+            let (_, file) = split_path(program)?;
+            let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+            (file.eq_ignore_ascii_case(name) || stem.eq_ignore_ascii_case(name)).then_some(())
+        };
+        let app = self.apps.iter().find(|app| matches(app).is_some())?;
+        Some((app, arguments.trim().to_owned()))
     }
 
     pub fn app(&self, target: &str) -> Option<&App> {

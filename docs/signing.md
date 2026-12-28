@@ -3,6 +3,9 @@
 Build first (`scripts\build-release.ps1`), then sign. Signing refreshes
 `dist\SHA256SUMS.txt`, because it changes the file.
 
+If you build an installer, sign the program, then build the installer, then sign
+that by adding `-Installer` to the same command. See [installer.md](installer.md).
+
 `sign-release.ps1` looks for `signtool.exe` in this order: `-SignTool`, the
 `SIGNTOOL` environment variable, `PATH`, then installed Windows SDKs, newest
 first. Without it, the script uses PowerShell's own signing, which covers

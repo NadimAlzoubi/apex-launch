@@ -11,10 +11,13 @@ use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock,
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{KEYEVENTF_KEYUP, VK_CONTROL, VK_V};
 use windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
 
+use core_engine::toolbox::Picture;
+
 use super::{WindowId, foreground_window, send_keys, wide};
 
 const CF_UNICODETEXT: u32 = 13;
 const CF_HDROP: u32 = 15;
+const CF_DIB: u32 = 8;
 
 struct Open;
 
@@ -103,7 +106,50 @@ pub fn recordable_text(owner: WindowId, max_bytes: usize) -> Option<String> {
 
 /// Put plain text, and nothing else, on the clipboard.
 pub fn set_text(owner: WindowId, text: &str) -> bool {
-    put(owner, CF_UNICODETEXT, &bytes(&wide(&text.replace("\r\n", "\n").replace('\n', "\r\n"))))
+    put(owner, &[(CF_UNICODETEXT, encode_text(text))])
+}
+
+/// The same for a password: marked so that neither this program, nor Windows,
+/// nor any well-behaved clipboard manager keeps it.
+pub fn set_secret(owner: WindowId, text: &str) -> bool {
+    let no = 0u32.to_le_bytes().to_vec();
+    put(
+        owner,
+        &[
+            (CF_UNICODETEXT, encode_text(text)),
+            (format("ExcludeClipboardContentFromMonitorProcessing"), no.clone()),
+            (format("CanIncludeInClipboardHistory"), no.clone()),
+            (format("CanUploadToCloudClipboard"), no),
+        ],
+    )
+}
+
+/// Put a QR code on the clipboard as a bitmap that is large enough to print.
+pub fn set_picture(owner: WindowId, picture: &Picture) -> bool {
+    put(owner, &[(CF_DIB, bitmap(picture))])
+}
+
+fn bitmap(picture: &Picture) -> Vec<u8> {
+    let scale = 640usize.div_ceil(picture.size);
+    let side = picture.size * scale;
+    let line = (side * 3).next_multiple_of(4);
+    // BITMAPINFOHEADER: size, width, height, planes and depth, no compression.
+    let header = [40, side as u32, side as u32, 24 << 16 | 1, 0, (line * side) as u32, 0, 0, 0, 0];
+    let mut data: Vec<u8> = header.into_iter().flat_map(u32::to_le_bytes).collect();
+    // Lines are stored from the bottom up.
+    for y in (0..picture.size).rev() {
+        let mut pixels: Vec<u8> = picture.dark[y * picture.size..][..picture.size]
+            .iter()
+            .flat_map(|dark| std::iter::repeat_n(if *dark { 0 } else { 255 }, scale * 3))
+            .collect();
+        pixels.resize(line, 0);
+        (0..scale).for_each(|_| data.extend_from_slice(&pixels));
+    }
+    data
+}
+
+fn encode_text(text: &str) -> Vec<u8> {
+    bytes(&wide(&text.replace("\r\n", "\n").replace('\n', "\r\n")))
 }
 
 /// Put a file on the clipboard, as Ctrl+C in Explorer does.
@@ -113,16 +159,24 @@ pub fn set_file(owner: WindowId, path: &str) -> bool {
     let mut data: Vec<u8> = header.into_iter().flat_map(u32::to_le_bytes).collect();
     data.extend(bytes(&wide(path)));
     data.extend([0, 0]); // the list ends with an empty name
-    put(owner, CF_HDROP, &data)
+    put(owner, &[(CF_HDROP, data)])
 }
 
 fn bytes(units: &[u16]) -> Vec<u8> {
     units.iter().flat_map(|u| u.to_le_bytes()).collect()
 }
 
-/// Replace the clipboard contents with one format.
-fn put(owner: WindowId, format: u32, data: &[u8]) -> bool {
+/// Replace the clipboard contents. The first format must succeed.
+fn put(owner: WindowId, formats: &[(u32, Vec<u8>)]) -> bool {
     let Some(_open) = Open::new(owner) else { return false };
+    // SAFETY: the clipboard is open.
+    unsafe { EmptyClipboard() };
+    let stored: Vec<bool> = formats.iter().map(|(format, data)| store(*format, data)).collect();
+    stored.first() == Some(&true)
+}
+
+/// The clipboard must be open and emptied.
+fn store(format: u32, data: &[u8]) -> bool {
     // SAFETY: the allocation holds exactly `data`; ownership passes to the
     // system only when SetClipboardData succeeds, otherwise it is freed here.
     unsafe {
@@ -137,7 +191,6 @@ fn put(owner: WindowId, format: u32, data: &[u8]) -> bool {
         }
         pointer.copy_from_nonoverlapping(data.as_ptr(), data.len());
         GlobalUnlock(handle);
-        EmptyClipboard();
         if SetClipboardData(format, handle as _).is_null() {
             GlobalFree(handle);
             return false;
@@ -162,4 +215,22 @@ pub fn paste_into(target: WindowId) {
         std::thread::sleep(Duration::from_millis(40));
         send_keys(&[(VK_CONTROL, 0), (VK_V, 0), (VK_V, KEYEVENTF_KEYUP), (VK_CONTROL, KEYEVENTF_KEYUP)]);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bitmaps_have_the_size_they_claim() {
+        let picture =
+            Picture { size: 3, dark: vec![true, false, false, false, false, false, false, false, true] };
+        let data = bitmap(&picture);
+        let side = 3 * 214;
+        let line = (side * 3usize).next_multiple_of(4);
+        assert_eq!(data.len(), 40 + line * side);
+        // Bottom line first: its right end is dark, its left end is white.
+        assert_eq!((data[40], data[40 + side * 3 - 1]), (255, 0));
+        assert_eq!(data[data.len() - line], 0);
+    }
 }

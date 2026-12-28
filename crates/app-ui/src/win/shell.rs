@@ -6,6 +6,7 @@ use std::ptr::{null, null_mut};
 
 use core_engine::actions::Action;
 use core_engine::index::{App, Source};
+use core_engine::os;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::Shell::{OAIF_EXEC, OPENASINFO, SHOpenWithDialog};
 use windows::core::PCWSTR;
@@ -15,9 +16,10 @@ use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
 use windows_sys::Win32::System::Shutdown::{EWX_LOGOFF, ExitWindowsEx, LockWorkStation};
+use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
 use windows_sys::Win32::UI::Shell::{
-    ILCreateFromPathW, ILFree, SHERB_NOCONFIRMATION, SHEmptyRecycleBinW, SHOpenFolderAndSelectItems,
-    ShellExecuteW,
+    ILCreateFromPathW, ILFree, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    SHERB_NOCONFIRMATION, SHEmptyRecycleBinW, SHOpenFolderAndSelectItems, ShellExecuteExW, ShellExecuteW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -95,6 +97,49 @@ impl Launch {
     }
 }
 
+pub fn program(file: &str, arguments: &str) -> Launch {
+    Launch::new(file).with(arguments)
+}
+
+/// Run one of the fixed tasks in a second, elevated copy of this program and
+/// wait for it. `window` owns the administrator prompt.
+pub fn run_task_elevated(arguments: &[String], window: WindowId) -> Result<(), String> {
+    let own = std::env::current_exe().map_err(|e| e.to_string())?;
+    let arguments: Vec<String> = arguments.iter().map(|a| os::quote(a)).collect();
+    let (verb, file) = (wide("runas"), wide(&own.to_string_lossy()));
+    let arguments = wide(&format!("--task {}", arguments.join(" ")));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        hwnd: window as HWND,
+        lpVerb: verb.as_ptr(),
+        lpFile: file.as_ptr(),
+        lpParameters: arguments.as_ptr(),
+        nShow: SW_SHOWNORMAL,
+        ..Default::default()
+    };
+    // SAFETY: the strings are NUL-terminated and outlive the call; the process
+    // handle is checked and closed.
+    let code = unsafe {
+        if ShellExecuteExW(&mut info) == 0 {
+            return Err(match GetLastError() {
+                ERROR_CANCELLED => "Not done: administrator rights were declined".into(),
+                code => os::describe(code),
+            });
+        }
+        let process = os::Handle::new(info.hProcess).ok_or("The administrator task did not start")?;
+        let mut code = 1;
+        WaitForSingleObject(process.0, INFINITE);
+        GetExitCodeProcess(process.0, &mut code);
+        code
+    };
+    match code {
+        0 => Ok(()),
+        1 => Err("The administrator task failed".into()),
+        code => Err(os::describe(code)),
+    }
+}
+
 fn execute(file: &str, arguments: Option<&str>) -> Result<(), String> {
     Launch::new(file).with(arguments.unwrap_or_default()).run()
 }
@@ -122,23 +167,33 @@ fn is_console_program(path: &str) -> bool {
 pub fn start(app: &App) -> Launch {
     let mut launch = match app.source {
         Source::Installed => return Launch::new(format!("shell:AppsFolder\\{}", app.target)),
-        Source::Setting => return Launch::new(&app.target),
+        Source::Setting | Source::Folder => return Launch::new(&app.target),
         Source::Tool => Launch::new(&app.target),
-        Source::Command => command(&app.target),
+        Source::Command => command(&app.target, ""),
     };
+    launch.folder = std::env::var("USERPROFILE").ok();
+    launch
+}
+
+/// A program with typed arguments, as the Windows "Run" dialog takes them.
+pub fn start_with(file: &str, arguments: &str) -> Launch {
+    let mut launch = command(file, arguments);
     launch.folder = std::env::var("USERPROFILE").ok();
     launch
 }
 
 /// Console programs such as `ipconfig` close as soon as they are done, so run
 /// them in a prompt that stays open.
-fn command(path: &str) -> Launch {
+fn command(path: &str, arguments: &str) -> Launch {
     let script = matches!(&*extension(path), "cmd" | "bat");
     // A percent sign would be expanded, even within quotes.
     if (script || is_console_program(path)) && !path.contains('%') {
-        Launch::new(system_path("cmd.exe")).with(format!("/k \"\"{path}\"\""))
+        Launch::new(system_path("cmd.exe")).with(match arguments {
+            "" => format!("/k \"\"{path}\"\""),
+            more => format!("/k \"\"{path}\" {more}\""),
+        })
     } else {
-        Launch::new(path)
+        Launch::new(path).with(arguments)
     }
 }
 
@@ -146,7 +201,7 @@ fn command(path: &str) -> Launch {
 /// apps and Settings pages, which cannot.
 pub fn start_elevated(app: &App) -> Option<Launch> {
     if app.source == Source::Command {
-        return Some(command(&app.target));
+        return Some(command(&app.target, ""));
     }
     elevated(app.program.as_deref()?, &app.arguments)
 }
@@ -157,6 +212,7 @@ pub fn elevated(path: &str, arguments: &str) -> Option<Launch> {
         "exe" | "cmd" | "bat" | "lnk" => Some(Launch::new(path).with(arguments)),
         // Documents have no "runas"; elevate the program that opens them.
         "msc" => Some(Launch::new(system_path("mmc.exe")).with(format!("\"{path}\" {arguments}").trim())),
+        "cpl" => Some(Launch::new(system_path("control.exe")).with(format!("\"{path}\""))),
         "msi" => Some(Launch::new(system_path("msiexec.exe")).with(format!("/i \"{path}\""))),
         _ => None,
     }
@@ -201,8 +257,7 @@ pub fn reveal(path: &str) -> Result<(), String> {
 /// Programs come from System32 by full path, so a planted copy elsewhere on
 /// the search path cannot be started instead.
 fn system_path(program: &str) -> String {
-    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    format!(r"{root}\System32\{program}")
+    os::system_program(program)
 }
 
 fn system(program: &str, arguments: Option<&str>) -> Result<(), String> {
@@ -290,10 +345,11 @@ mod tests {
     #[test]
     fn console_programs_keep_their_window() {
         let ipconfig = system_path("ipconfig.exe");
-        let launch = command(&ipconfig);
+        let launch = command(&ipconfig, "");
         assert_eq!(launch.file, system_path("cmd.exe"));
         assert_eq!(launch.arguments, format!("/k \"\"{ipconfig}\"\""));
-        assert_eq!(command(&system_path("mspaint.exe")).arguments, "");
+        assert_eq!(command(&ipconfig, "/all").arguments, format!("/k \"\"{ipconfig}\" /all\""));
+        assert_eq!(command(&system_path("mspaint.exe"), "a.png").arguments, "a.png");
     }
 
     #[test]

@@ -1,0 +1,65 @@
+# The installer
+
+`dist\apex-launch-<version>-setup.exe` is one offline file, in English and
+Arabic. It installs for the current user, so it needs no administrator rights.
+
+## Build
+
+Install [Inno Setup](https://jrsoftware.org) 6.5 or later, or pass its
+`ISCC.exe` with `-Compiler` (or the `ISCC` environment variable). Then:
+
+```powershell
+.\scripts\build-release.ps1 -Offline
+.\scripts\sign-release.ps1 -Internal              # or a CA certificate
+.\scripts\build-installer.ps1
+.\scripts\sign-release.ps1 -Internal -Installer
+```
+
+The order matters: the installer contains the program, so sign that first.
+Leave out both signing steps for an unsigned build; Windows then warns about an
+unknown publisher.
+
+## What it offers
+
+| Option | Task name | Default |
+| --- | --- | --- |
+| Start with Windows | `startup` | On |
+| Start menu shortcut | `startmenu` | On |
+| Desktop shortcut | `desktop` | Off |
+| Add to your `PATH` | `path` | Off |
+| Show how to pin to the taskbar | `pin` | On |
+
+On a first installation it also asks for the shortcut key and whether to keep a
+clipboard history. An existing `config.toml` keeps these choices; only the
+startup setting follows the installer.
+
+## Pinning to the taskbar
+
+Windows 10 and 11 reserve pinning for the user: there is no supported way for an
+installer to do it, and the workarounds break with updates. So the installer
+starts apex-launch, whose magnifier then shows on the taskbar, and explains:
+right-click it and choose "Pin to taskbar".
+
+Organizations can pin it for everyone with a taskbar layout policy
+(`LayoutModification.xml`, or the *Start layout* policy), pointing at the Start
+menu shortcut.
+
+## Without questions
+
+```powershell
+apex-launch-0.3.0-setup.exe /VERYSILENT /TASKS="startup,startmenu,path" /HOTKEY="Ctrl+Space" /CLIPBOARD=off
+```
+
+`/NOSTART` does not start the program afterwards. `/HOTKEY` accepts
+`Alt+Space`, `Ctrl+Space`, `Ctrl+Shift+Space` and `Win+Shift+Space`. Run it as
+the user it is for.
+
+## Uninstall
+
+From Settings > Apps, or with `unins000.exe /VERYSILENT` in the program
+folder. It removes the program, shortcuts, startup entry and `PATH` entry. It
+asks before deleting settings, clipboard history, snippets and notes; a silent
+uninstall keeps them.
+
+If you hid the Windows search with `scripts\setup-windows.ps1`, undo that first
+with `-Uninstall`: only that script knows the original settings.

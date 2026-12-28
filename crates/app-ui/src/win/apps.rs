@@ -23,7 +23,7 @@ pub fn all() -> Vec<App> {
     });
     let windows = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
     let path = std::env::var_os("PATH").unwrap_or_default();
-    tools::complete(installed, &windows, std::env::split_paths(&path))
+    tools::complete(installed, &windows, tools::registered(), std::env::split_paths(&path))
 }
 
 fn installed() -> windows::core::Result<Vec<App>> {

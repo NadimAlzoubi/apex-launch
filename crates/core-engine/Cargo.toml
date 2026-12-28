@@ -10,14 +10,45 @@ publish.workspace = true
 [lints]
 workspace = true
 
+# Every tool that is heavy or rarely needed can be left out:
+# cargo build -p app-ui --no-default-features --features tool-disk,tool-qr
+[features]
+default = ["all-tools"]
+all-tools = [
+    "tool-bench",
+    "tool-devices",
+    "tool-disk",
+    "tool-dupes",
+    "tool-img2pdf",
+    "tool-lock",
+    "tool-net-live",
+    "tool-qr",
+    "tool-scan",
+    "tool-smb",
+]
+tool-bench = []
+tool-devices = ["windows-sys/Win32_Devices_DeviceAndDriverInstallation", "windows-sys/Win32_Devices_Properties"]
+tool-disk = []
+tool-dupes = []
+tool-img2pdf = ["dep:image", "dep:miniz_oxide", "dep:pdf-writer"]
+tool-lock = ["windows-sys/Win32_System_RestartManager"]
+tool-net-live = []
+tool-qr = ["dep:qrcodegen"]
+tool-scan = ["dep:miniz_oxide"]
+tool-smb = ["windows-sys/Win32_NetworkManagement_WNet"]
+
 [dependencies]
 crossbeam-channel.workspace = true
 globset = "0.4.22"
 ignore = "0.4.35"
+image = { version = "0.25.10", default-features = false, features = ["bmp", "png"], optional = true }
+miniz_oxide = { version = "0.9", features = ["with-alloc"], optional = true }
 notify = "9.0.1"
 nucleo-matcher = "0.3.1"
 parking_lot.workspace = true
+pdf-writer = { version = "0.16.0", optional = true }
 postcard = { version = "1.2.0", features = ["use-std"] }
+qrcodegen = { version = "1.8.0", optional = true }
 rayon = "1.12.0"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
@@ -26,10 +57,25 @@ toml = "1.2.3"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Printing",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
     "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
     "Win32_System_Ioctl",
+    "Win32_System_Power",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_Services",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]

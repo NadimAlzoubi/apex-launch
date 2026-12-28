@@ -4,6 +4,7 @@ use crate::browse;
 use crate::convert::Registry;
 use crate::filters::{self, Filter};
 use crate::math;
+use crate::toolbox;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
@@ -22,6 +23,11 @@ pub enum Route {
     },
     /// `=` explicit calculation; never searches files.
     Calculate(String),
+    /// A support tool called by name, and the rest of the line.
+    Tool {
+        name: &'static str,
+        query: String,
+    },
     /// A typed path, expanded.
     Path(String),
     Search {
@@ -59,6 +65,9 @@ pub fn route(input: &str) -> Route {
     }
     if input.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("cb:")) {
         return Route::Clipboard(input[3..].trim().into());
+    }
+    if let Some((tool, query)) = toolbox::parse(input) {
+        return Route::Tool { name: tool.name, query: query.into() };
     }
     if let Some(path) = browse::expand(input, |name| std::env::var(name).ok()) {
         return Route::Path(path);
@@ -131,6 +140,21 @@ mod tests {
                 filter: Filter { kinds: vec![Kind::Pdf], extensions: vec![] }
             }
         );
+    }
+
+    #[test]
+    fn tools_are_called_by_their_first_word() {
+        let tool = |name, query: &str| Route::Tool { name, query: query.into() };
+        assert_eq!(route("port 8080"), tool("port", "8080"));
+        assert_eq!(route(" Shutdown  30m"), tool("shutdown", "30m"));
+        assert_eq!(route("cancel"), tool("cancel", ""));
+        assert_eq!(route("?"), tool("?", ""));
+        // Other prefixes and longer words are not tools.
+        assert_eq!(route("> sleep"), Route::Actions("sleep".into()));
+        assert_eq!(route(";note"), Route::Snippets("note".into()));
+        for search in ["portal", "ipconfig", "pdf:port", "the port 80", "noted"] {
+            assert!(matches!(route(search), Route::Search { .. }), "{search}");
+        }
     }
 
     #[test]

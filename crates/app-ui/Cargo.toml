@@ -15,6 +15,21 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+# Passed on to core-engine, which documents them.
+[features]
+default = ["all-tools"]
+all-tools = ["core-engine/all-tools"]
+tool-bench = ["core-engine/tool-bench"]
+tool-devices = ["core-engine/tool-devices"]
+tool-disk = ["core-engine/tool-disk"]
+tool-dupes = ["core-engine/tool-dupes"]
+tool-img2pdf = ["core-engine/tool-img2pdf"]
+tool-lock = ["core-engine/tool-lock"]
+tool-net-live = ["core-engine/tool-net-live"]
+tool-qr = ["core-engine/tool-qr"]
+tool-scan = ["core-engine/tool-scan"]
+tool-smb = ["core-engine/tool-smb"]
+
 [dependencies]
 core-engine.workspace = true
 cosmic-text = "0.19.0"

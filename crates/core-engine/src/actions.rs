@@ -1,7 +1,8 @@
 //! The fixed allowlist behind the `>` prefix.
 //!
-//! There is deliberately no "run arbitrary text" action: whatever the user
-//! types only ever selects one of these entries.
+//! Whatever is typed after `>` only ever selects one of these entries. Typed
+//! commands, as in the Windows "Run" dialog, are a separate result (without
+//! `>`), and the ones that end work or erase data ask first.
 
 use crate::rank::Ranker;
 
@@ -34,6 +35,21 @@ pub struct ActionInfo {
     pub confirm: Option<&'static str>,
 }
 
+/// The question and button for a typed command that ends work or erases data.
+pub fn command_risk(program: &str) -> Option<(&'static str, &'static str)> {
+    let name = program.rsplit(['\\', '/']).next()?.to_ascii_lowercase();
+    Some(match name.split('.').next()? {
+        "shutdown" => ("Run this shutdown command?", "Run"),
+        "logoff" => ("Sign out? Unsaved work will be lost.", "Sign out"),
+        "taskkill" | "tskill" => ("End these processes? Unsaved work will be lost.", "End"),
+        "format" => ("Format a drive? Everything on it will be erased.", "Format"),
+        "diskpart" | "cipher" | "vssadmin" | "wbadmin" | "bcdedit" | "reg" | "sc" => {
+            ("Run this command? It can change or erase important data.", "Run")
+        }
+        _ => return None,
+    })
+}
+
 const fn info(
     action: Action,
     title: &'static str,
@@ -46,7 +62,7 @@ const fn info(
 
 pub const ACTIONS: &[ActionInfo] = &[
     info(Action::LockScreen, "Lock screen", "Lock this PC", "قفل", None),
-    info(Action::Sleep, "Sleep", "Put this PC to sleep", "suspend سكون", None),
+    info(Action::Sleep, "Sleep", "Put this PC to sleep", "suspend سكون", Some("Put this PC to sleep now?")),
     info(
         Action::SignOut,
         "Sign out",
@@ -147,6 +163,7 @@ mod tests {
     #[test]
     fn everything_destructive_asks_first() {
         for action in [
+            Action::Sleep,
             Action::SignOut,
             Action::Restart,
             Action::ShutDown,
@@ -169,5 +186,16 @@ mod tests {
         assert_eq!(search("reboot")[0].0.action, Action::Restart);
         assert_eq!(search("إيقاف")[0].0.action, Action::ShutDown);
         assert_eq!(search("").len(), ACTIONS.len());
+    }
+
+    #[test]
+    fn risky_commands_ask() {
+        for risky in [r"C:\Windows\System32\shutdown.exe", "TASKKILL.EXE", r"C:\Windows\System32\format.com"]
+        {
+            assert!(command_risk(risky).is_some(), "{risky}");
+        }
+        for harmless in [r"C:\Windows\System32\ipconfig.exe", r"C:\shutdown\notepad.exe", "shell:sendto"] {
+            assert!(command_risk(harmless).is_none(), "{harmless}");
+        }
     }
 }

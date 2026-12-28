@@ -111,6 +111,11 @@ pub fn foreground_window() -> WindowId {
     unsafe { GetForegroundWindow() as WindowId }
 }
 
+pub fn is_shown(window: WindowId) -> bool {
+    // SAFETY: only reads the state of our own window.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(window as _) != 0 }
+}
+
 /// Bring our window to the front. Windows allows this right after the hotkey, a
 /// tray click, or a second launch. `ViewportCommand::Focus` is not used because
 /// winit implements it by faking an Alt key press, which opens the menu of

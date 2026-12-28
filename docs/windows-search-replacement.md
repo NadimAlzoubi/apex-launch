@@ -7,6 +7,9 @@ settings and can restore them.
 
 ## Install
 
+To install without scripts, use the [installer](installer.md). The script below
+can also hide the Windows search.
+
 Try it with `-WhatIf` first to see each change without making it.
 
 ```powershell

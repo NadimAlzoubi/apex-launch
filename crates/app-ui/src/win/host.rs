@@ -6,14 +6,15 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicIsize, Ordering};
 
 use core_engine::config::Hotkey;
+use core_engine::toolbox::{Done, Task};
 use crossbeam_channel::{Sender, bounded};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::DataExchange::AddClipboardFormatListener;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey};
 use windows_sys::Win32::UI::Shell::{
-    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO, NIIF_WARNING, NIM_ADD, NIM_DELETE,
+    NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
@@ -45,6 +46,8 @@ pub enum Event {
     TaskbarButton,
     /// A program was started while the window waited for it.
     Launched,
+    /// A tool has finished changing something.
+    TaskDone(Task, Result<Done, String>),
     RebuildIndex,
     EditConfig,
     SetStartup(bool),
@@ -107,10 +110,20 @@ impl Host {
         unsafe { Shell_NotifyIconW(NIM_DELETE, &icon) };
     }
 
+    /// Report a problem next to the tray icon.
     pub fn notify(self, text: &str) {
+        self.balloon(text, NIIF_WARNING);
+    }
+
+    /// Report that something is done.
+    pub fn inform(self, text: &str) {
+        self.balloon(text, NIIF_INFO);
+    }
+
+    fn balloon(self, text: &str, kind: u32) {
         let mut icon = tray_data(self.window as HWND);
         icon.uFlags = NIF_INFO;
-        icon.dwInfoFlags = NIIF_WARNING;
+        icon.dwInfoFlags = kind;
         copy_into(&mut icon.szInfoTitle, "apex-launch");
         copy_into(&mut icon.szInfo, text);
         // SAFETY: `icon` is fully initialised.

@@ -29,6 +29,9 @@ offline copy:
     --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended
 ```
 
+**Inno Setup**, only for the installer: download it from
+<https://jrsoftware.org>. It needs no network either.
+
 Carry over the project folder with `vendor\` and `.cargo\`, the `.msi`, and
 `D:\vs-offline`.
 
@@ -42,6 +45,9 @@ D:\vs-offline\vs_BuildTools.exe --noWeb --add Microsoft.VisualStudio.Workload.VC
 
 `-Offline` passes `--locked --offline` to Cargo, so the build stops rather than
 use the network or change a version.
+
+The script also checks that slim builds compile. `-Features` chooses the optional
+tools (see the README).
 
 `dist\` then holds `apex-launch.exe`, `BUILD-INFO.txt` and `SHA256SUMS.txt`.
 The `.exe` needs nothing else on the target PC, including the Visual C++
