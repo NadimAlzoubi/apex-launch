@@ -1,0 +1,454 @@
+//! Turns input into rows on a worker thread, so typing never waits.
+
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use core_engine::actions::{self, Action};
+use core_engine::browse;
+use core_engine::convert::Registry;
+use core_engine::filters::{Filter, Kind};
+use core_engine::index::Hit;
+use core_engine::index::service::Indexer;
+use core_engine::keyboard;
+use core_engine::rank::Ranker;
+use core_engine::router::{self, Route};
+use core_engine::store::{Clip, Snippet, Store};
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use parking_lot::{Mutex, RwLock};
+
+use crate::win::switcher::{self, OpenWindow};
+
+/// State shared by the window, the worker and the clipboard listener.
+pub struct Shared {
+    pub indexer: Indexer,
+    pub store: Mutex<Store>,
+    pub converters: RwLock<Registry>,
+    /// Set when files or apps changed, so that visible results get refreshed.
+    pub changed: Arc<AtomicBool>,
+}
+
+/// What Tab cycles through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    All,
+    Apps,
+    Files,
+    Folders,
+    Clipboard,
+    Snippets,
+    Commands,
+}
+
+impl Scope {
+    pub const ALL: [Self; 7] =
+        [Self::All, Self::Apps, Self::Files, Self::Folders, Self::Clipboard, Self::Snippets, Self::Commands];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Apps => "Apps",
+            Self::Files => "Files",
+            Self::Folders => "Folders",
+            Self::Clipboard => "Clipboard",
+            Self::Snippets => "Snippets",
+            Self::Commands => "Commands",
+        }
+    }
+
+    pub fn next(self, backwards: bool) -> Self {
+        let at = Self::ALL.iter().position(|s| *s == self).unwrap_or(0);
+        let step = if backwards { Self::ALL.len() - 1 } else { 1 };
+        Self::ALL[(at + step) % Self::ALL.len()]
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Item {
+    Answer(String),
+    Hit(Hit),
+    Window(OpenWindow),
+    Action(Action),
+    Clip(Clip),
+    Snippet(Snippet),
+    SaveSnippet {
+        name: String,
+        body: String,
+    },
+    /// Puts text into the search field.
+    Hint {
+        input: &'static str,
+        title: &'static str,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub title: String,
+    pub detail: String,
+    pub highlight: Vec<u32>,
+    pub item: Item,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Section {
+    pub title: &'static str,
+    pub rows: Vec<Row>,
+}
+
+#[derive(Clone)]
+pub struct Request {
+    pub generation: u64,
+    pub input: String,
+    pub scope: Scope,
+    pub limit: usize,
+}
+
+pub struct Response {
+    pub generation: u64,
+    pub sections: Vec<Section>,
+    /// What was searched instead, when the keyboard layout was wrong.
+    pub corrected: Option<String>,
+}
+
+/// Start the worker. `wake` runs after each response is queued.
+pub fn start(shared: Arc<Shared>, wake: impl Fn() + Send + 'static) -> (Sender<Request>, Receiver<Response>) {
+    let (requests, incoming) = unbounded::<Request>();
+    let (outgoing, responses) = unbounded();
+    std::thread::Builder::new()
+        .name("search".into())
+        .spawn(move || {
+            while let Ok(mut request) = incoming.recv() {
+                // Only the newest input matters.
+                while let Ok(newer) = incoming.try_recv() {
+                    request = newer;
+                }
+                let (sections, corrected) = search(&shared, &request);
+                let response = Response { generation: request.generation, sections, corrected };
+                if outgoing.send(response).is_err() {
+                    return;
+                }
+                wake();
+            }
+        })
+        .expect("the OS can start a thread");
+    (requests, responses)
+}
+
+/// Search; when nothing is found, try what the same keys mean in the other
+/// keyboard layout.
+pub fn search(shared: &Shared, request: &Request) -> (Vec<Section>, Option<String>) {
+    let sections = search_as_typed(shared, request);
+    if sections.is_empty() && !matches!(request.scope, Scope::Clipboard | Scope::Snippets) {
+        for input in keyboard::other_layout(request.input.trim()) {
+            let sections = search_as_typed(shared, &Request { input: input.clone(), ..request.clone() });
+            if !sections.is_empty() {
+                return (sections, Some(input));
+            }
+        }
+    }
+    (sections, None)
+}
+
+fn search_as_typed(shared: &Shared, request: &Request) -> Vec<Section> {
+    let limit = request.limit;
+    let text = request.input.trim();
+    let mut sections = Vec::new();
+    match request.scope {
+        Scope::All => all(shared, request, &mut sections),
+        Scope::Apps => push(&mut sections, "Apps", of_kind(shared, text, Kind::App, limit)),
+        Scope::Folders => push(&mut sections, "Folders", of_kind(shared, text, Kind::Folder, limit)),
+        Scope::Files => {
+            let (filter, text) = core_engine::filters::parse(text);
+            let hits = find(shared, &text, &filter, limit * 2);
+            let files = hits.into_iter().filter(|h| !matches!(h.kind, Kind::App | Kind::Folder)).take(limit);
+            push(&mut sections, "Files", files.map(hit_row).collect());
+        }
+        Scope::Clipboard => push(&mut sections, "Clipboard", clips(shared, text, limit)),
+        Scope::Snippets => push(&mut sections, "Snippets", snippets(shared, text, limit)),
+        Scope::Commands => push(&mut sections, "Commands", commands(text, limit)),
+    }
+    sections
+}
+
+fn push(sections: &mut Vec<Section>, title: &'static str, rows: Vec<Row>) {
+    if !rows.is_empty() {
+        sections.push(Section { title, rows });
+    }
+}
+
+fn all(shared: &Shared, request: &Request, sections: &mut Vec<Section>) {
+    let limit = request.limit;
+    let route = router::route(&request.input);
+    if let Some(answer) = router::answer(&route, &request.input, &shared.converters.read()) {
+        let row = Row {
+            title: answer.value.clone(),
+            detail: answer.detail,
+            highlight: vec![],
+            item: Item::Answer(answer.value),
+        };
+        push(sections, "Calculator", vec![row]);
+    }
+    match route {
+        Route::Home => home(shared, sections),
+        Route::Actions(query) => push(sections, "Commands", commands(&query, limit)),
+        Route::Clipboard(query) => push(sections, "Clipboard", clips(shared, &query, limit)),
+        Route::Snippets(query) => push(sections, "Snippets", snippets(shared, &query, limit)),
+        Route::NewSnippet { name, body } => {
+            let row = Row {
+                title: format!("Save snippet “{name}”"),
+                detail: one_line(&body),
+                highlight: vec![],
+                item: Item::SaveSnippet { name, body },
+            };
+            push(sections, "Snippets", vec![row]);
+        }
+        Route::Calculate(_) => {}
+        Route::Path(path) => {
+            let mut rows: Vec<Row> = browse::list(&path, limit.max(100)).into_iter().map(hit_row).collect();
+            // They are all in the folder that was typed.
+            rows.iter_mut().skip(1).for_each(|row| row.detail.clear());
+            push(sections, "Browse", rows);
+        }
+        Route::Search { text, filter } => {
+            let hits = find(shared, &text, &filter, limit);
+            if !filter.is_empty() {
+                return push(sections, "Results", hits.into_iter().map(hit_row).collect());
+            }
+            let mut groups =
+                ["Apps", "Commands", "Folders", "Files", "Open windows"].map(|title| (title, 0, Vec::new()));
+            for (window, score) in windows(&text) {
+                groups[4].1 = groups[4].1.max(score);
+                groups[4].2.push(window_row(window));
+            }
+            let actions = actions::search(&text).into_iter().filter(|(info, _)| !info.action.opens_tool());
+            for (info, score) in actions.take(2) {
+                groups[1].1 = groups[1].1.max(score);
+                groups[1].2.push(action_row(info));
+            }
+            for hit in hits {
+                let (group, most) = match hit.kind {
+                    Kind::App => (0, 6),
+                    Kind::Folder => (2, 6),
+                    _ => (3, limit),
+                };
+                let (_, best, rows) = &mut groups[group];
+                if rows.len() < most {
+                    *best = (*best).max(hit.score);
+                    rows.push(hit_row(hit));
+                }
+            }
+            // The group holding the best match comes first.
+            groups.sort_by_key(|(_, best, _)| std::cmp::Reverse(*best));
+            for (title, _, rows) in groups {
+                push(sections, title, rows);
+            }
+        }
+    }
+}
+
+fn home(shared: &Shared, sections: &mut Vec<Section>) {
+    let recent = shared.store.lock().recent(30).unwrap_or_default();
+    let index = shared.indexer.index().read();
+    let rows = recent.iter().filter_map(|target| index.describe(target)).take(5).map(hit_row).collect();
+    drop(index);
+    push(sections, "Recent", rows);
+    let hint = |input, title, detail: &str| Row {
+        title: String::from(title),
+        detail: detail.into(),
+        highlight: vec![],
+        item: Item::Hint { input, title },
+    };
+    push(
+        sections,
+        "Try",
+        vec![
+            hint("cb:", "Clipboard history", "cb:"),
+            hint(";", "Snippets", ";name    or  ;name=text to save one"),
+            hint(">", "Commands", "> lock, > restart, …"),
+            hint("~\\", "Browse folders", "~\\  D:\\  %APPDATA%\\"),
+            hint("pdf:", "Search by type", "pdf:  code:  dir:  img:  ext:xlsx"),
+        ],
+    );
+}
+
+/// Open windows with a word of the title, or the program, starting like this.
+fn windows(text: &str) -> Vec<(OpenWindow, u32)> {
+    if text.trim().chars().count() < 2 {
+        return Vec::new();
+    }
+    let ranker = Ranker::new(text);
+    let mut found: Vec<_> = switcher::list()
+        .into_iter()
+        .filter_map(|window| {
+            let score = ranker.keyword(&window.title).max(ranker.keyword(&window.program_name()))?;
+            // Just below an equally good app, which people expect first.
+            Some((window, score + 35))
+        })
+        .collect();
+    found.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
+    found.truncate(3);
+    found
+}
+
+fn window_row(window: OpenWindow) -> Row {
+    Row {
+        title: window.title.clone(),
+        detail: window.program_name(),
+        highlight: vec![],
+        item: Item::Window(window),
+    }
+}
+
+fn find(shared: &Shared, text: &str, filter: &Filter, limit: usize) -> Vec<Hit> {
+    let boosts = shared.store.lock().boosts().unwrap_or_default();
+    shared.indexer.index().read().search(text, filter, limit, &boosts)
+}
+
+fn of_kind(shared: &Shared, text: &str, kind: Kind, limit: usize) -> Vec<Row> {
+    let filter = Filter { kinds: vec![kind], extensions: vec![] };
+    find(shared, text, &filter, limit).into_iter().map(hit_row).collect()
+}
+
+fn hit_row(hit: Hit) -> Row {
+    let detail = if hit.kind == Kind::App {
+        hit.detail.clone()
+    } else {
+        let parent = hit.path.rfind('\\').map_or("", |at| &hit.path[..at]);
+        shorten_home(parent)
+    };
+    Row { title: hit.name.clone(), detail, highlight: hit.highlight.clone(), item: Item::Hit(hit) }
+}
+
+fn shorten_home(path: &str) -> String {
+    match std::env::var("USERPROFILE").ok().and_then(|home| path.strip_prefix(&home).map(str::to_owned)) {
+        Some(rest) if rest.is_empty() || rest.starts_with('\\') => format!("~{rest}"),
+        _ if path.ends_with(':') => format!("{path}\\"),
+        _ => path.to_owned(),
+    }
+}
+
+fn commands(query: &str, limit: usize) -> Vec<Row> {
+    actions::search(query).into_iter().take(limit).map(|(info, _)| action_row(info)).collect()
+}
+
+fn action_row(info: &actions::ActionInfo) -> Row {
+    Row {
+        title: info.title.into(),
+        detail: info.detail.into(),
+        highlight: vec![],
+        item: Item::Action(info.action),
+    }
+}
+
+fn clips(shared: &Shared, query: &str, limit: usize) -> Vec<Row> {
+    let clips = shared.store.lock().clips(query, limit).unwrap_or_default();
+    clips
+        .into_iter()
+        .map(|clip| {
+            let lines = clip.text.lines().count();
+            Row {
+                title: one_line(&clip.text),
+                detail: if lines > 1 { format!("{lines} lines") } else { String::new() },
+                highlight: vec![],
+                item: Item::Clip(clip),
+            }
+        })
+        .collect()
+}
+
+fn snippets(shared: &Shared, query: &str, limit: usize) -> Vec<Row> {
+    let snippets = shared.store.lock().snippets(query, limit).unwrap_or_default();
+    snippets
+        .into_iter()
+        .map(|s| Row {
+            title: s.name.clone(),
+            detail: one_line(&s.body),
+            highlight: vec![],
+            item: Item::Snippet(s),
+        })
+        .collect()
+}
+
+/// A preview: whitespace collapsed, long text cut.
+fn one_line(text: &str) -> String {
+    let mut preview = String::new();
+    for word in text.split_whitespace() {
+        if !preview.is_empty() {
+            preview.push(' ');
+        }
+        preview.push_str(word);
+        if preview.len() > 200 {
+            preview.truncate(preview.floor_char_boundary(200));
+            break;
+        }
+    }
+    preview
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn previews_are_short_single_lines() {
+        assert_eq!(one_line("  a\r\n\tb  c "), "a b c");
+        let long = one_line(&"ملف".repeat(500));
+        assert!(long.len() <= 200 && long.starts_with("ملف"));
+    }
+
+    #[test]
+    fn tab_cycles_both_ways() {
+        assert_eq!(Scope::All.next(false), Scope::Apps);
+        assert_eq!(Scope::All.next(true), Scope::Commands);
+        assert_eq!(Scope::Commands.next(false), Scope::All);
+    }
+
+    #[test]
+    fn end_to_end_sections() {
+        let dir = std::env::temp_dir().join(format!("apex-search-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("files/reports")).unwrap();
+        std::fs::write(dir.join("files/report.pdf"), "").unwrap();
+        let config = core_engine::config::IndexConfig {
+            roots: vec![dir.join("files")],
+            use_usn_journal: false,
+            ..Default::default()
+        };
+        let shared = Shared {
+            indexer: Indexer::start(&config, dir.join("index.bin"), || {}),
+            store: Mutex::new(Store::in_memory().unwrap()),
+            converters: RwLock::default(),
+            changed: Arc::default(),
+        };
+        while shared.indexer.index().read().len() < 2 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let run = |input: &str, scope| {
+            let request = Request { generation: 0, input: input.into(), scope, limit: 10 };
+            search(&shared, &request)
+                .0
+                .into_iter()
+                .map(|s| (s.title, s.rows[0].title.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(run("2+3", Scope::All)[0], ("Calculator", "5".into()));
+        assert_eq!(
+            run("report", Scope::All),
+            [("Files", "report.pdf".into()), ("Folders", "reports".into())]
+        );
+        assert_eq!(run("report", Scope::Folders), [("Folders", "reports".into())]);
+        // The same keys with the Arabic layout active.
+        let request = Request { generation: 0, input: "قثحخقف".into(), scope: Scope::Files, limit: 10 };
+        let (sections, corrected) = search(&shared, &request);
+        assert_eq!((&*sections[0].rows[0].title, corrected.as_deref()), ("report.pdf", Some("report")));
+        let typed = format!(r"{}\files\rep", dir.display());
+        assert_eq!(run(&typed, Scope::All), [("Browse", "reports".into())]);
+        assert_eq!(run("pdf:report", Scope::All), [("Results", "report.pdf".into())]);
+        assert_eq!(run(">lock", Scope::All), [("Commands", "Lock screen".into())]);
+        shared.store.lock().add_clip("copied text", 10).unwrap();
+        assert_eq!(run("cb:copied", Scope::All), [("Clipboard", "copied text".into())]);
+        assert_eq!(run(";x=y", Scope::All), [("Snippets", "Save snippet “x”".into())]);
+        assert_eq!(run("", Scope::All), [("Try", "Clipboard history".into())]);
+        drop(shared);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

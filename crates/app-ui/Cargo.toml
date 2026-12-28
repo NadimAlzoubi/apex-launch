@@ -1,0 +1,51 @@
+[package]
+name = "app-ui"
+description = "apex-launch desktop app: window, tray, hotkey and Windows integration"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "apex-launch"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+core-engine.workspace = true
+cosmic-text = "0.19.0"
+crossbeam-channel.workspace = true
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "system_fonts"] }
+parking_lot.workspace = true
+raw-window-handle = "0.6"
+unicode-script = "0.5"
+windows = { version = "0.62", features = [
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem",
+] }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Console",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_Shutdown",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }

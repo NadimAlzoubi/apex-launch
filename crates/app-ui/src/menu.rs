@@ -1,0 +1,135 @@
+//! What can be done with one result (Ctrl+K or right-click).
+
+use core_engine::filters::Kind;
+use core_engine::index::App;
+
+use crate::search::{Item, Row};
+use crate::win::shell;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    /// What Enter does.
+    Default,
+    /// What Shift+Enter does with a clip or a snippet.
+    CopyText,
+    Admin,
+    Reveal,
+    PowerShell,
+    OpenWith,
+    CopyFile,
+    CopyPath,
+    CopyName,
+    Pin,
+    SaveAsSnippet,
+    CloseWindow,
+    Remove,
+}
+
+pub struct Entry {
+    pub choice: Choice,
+    pub label: &'static str,
+    /// The shortcut that does the same without the menu.
+    pub keys: &'static str,
+}
+
+pub struct Menu {
+    pub title: String,
+    pub entries: Vec<Entry>,
+    pub selected: usize,
+}
+
+impl Menu {
+    /// `app` is the entry behind an app result. `None` when there is only one
+    /// thing to do anyway.
+    pub fn of(row: &Row, app: Option<&App>, recent: bool) -> Option<Self> {
+        let mut entries = Vec::new();
+        let mut add = |choice, label, keys| entries.push(Entry { choice, label, keys });
+        match &row.item {
+            Item::Hit(hit) => {
+                let is_app = hit.kind == Kind::App;
+                let is_folder = hit.kind == Kind::Folder;
+                let has_file = !is_app || app.is_some_and(|a| a.program.is_some());
+                let elevates = match app {
+                    Some(app) => shell::start_elevated(app).is_some(),
+                    None => shell::elevated(&hit.path, "").is_some(),
+                };
+                add(Choice::Default, "Open", "Enter");
+                if elevates && !is_folder {
+                    add(Choice::Admin, "Run as administrator", "Ctrl Shift Enter");
+                }
+                if has_file {
+                    add(Choice::Reveal, "Show in folder", "Ctrl Enter");
+                    let here =
+                        if is_folder { "Open PowerShell here" } else { "Open PowerShell in its folder" };
+                    add(Choice::PowerShell, here, "");
+                }
+                if !is_app && !is_folder {
+                    add(Choice::OpenWith, "Open with…", "");
+                }
+                if !is_app {
+                    add(Choice::CopyFile, if is_folder { "Copy folder" } else { "Copy file" }, "");
+                }
+                if has_file {
+                    add(Choice::CopyPath, "Copy path", if is_app { "" } else { "Ctrl C" });
+                }
+                add(Choice::CopyName, "Copy name", if is_app { "Ctrl C" } else { "" });
+                if recent {
+                    add(Choice::Remove, "Remove from recent", "Shift Del");
+                }
+            }
+            Item::Window(_) => {
+                add(Choice::Default, "Switch to window", "Enter");
+                add(Choice::CloseWindow, "Close window", "");
+            }
+            Item::Clip(clip) => {
+                add(Choice::Default, "Paste", "Enter");
+                add(Choice::CopyText, "Copy", "Shift Enter");
+                add(Choice::Pin, if clip.pinned { "Unpin" } else { "Pin" }, "Ctrl P");
+                add(Choice::SaveAsSnippet, "Save as snippet", "Ctrl S");
+                add(Choice::Remove, "Remove", "Shift Del");
+            }
+            Item::Snippet(_) => {
+                add(Choice::Default, "Paste", "Enter");
+                add(Choice::CopyText, "Copy", "Shift Enter");
+                add(Choice::Remove, "Remove", "Shift Del");
+            }
+            Item::Answer(_) | Item::Action(_) | Item::SaveSnippet { .. } | Item::Hint { .. } => return None,
+        }
+        Some(Self { title: row.title.clone(), entries, selected: 0 })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_engine::index::{Hit, Source};
+
+    fn choices(kind: Kind, path: &str, app: Option<&App>) -> Vec<Choice> {
+        let hit = Hit {
+            name: "x".into(),
+            path: path.into(),
+            kind,
+            score: 0,
+            highlight: vec![],
+            detail: String::new(),
+        };
+        let row = Row { title: "x".into(), detail: String::new(), highlight: vec![], item: Item::Hit(hit) };
+        Menu::of(&row, app, false).unwrap().entries.iter().map(|e| e.choice).collect()
+    }
+
+    #[test]
+    fn administrator_only_for_programs() {
+        let tool = App {
+            target: r"C:\Windows\System32\cmd.exe".into(),
+            program: Some(r"C:\Windows\System32\cmd.exe".into()),
+            source: Source::Tool,
+            ..App::default()
+        };
+        assert!(choices(Kind::App, &tool.target, Some(&tool)).contains(&Choice::Admin));
+        let store = App { target: "Some.App!App".into(), ..App::default() };
+        assert_eq!(choices(Kind::App, &store.target, Some(&store)), [Choice::Default, Choice::CopyName]);
+        assert!(choices(Kind::Other, r"D:\setup.exe", None).contains(&Choice::Admin));
+        assert!(!choices(Kind::Pdf, r"D:\a.pdf", None).contains(&Choice::Admin));
+        assert!(!choices(Kind::Folder, r"D:\a.exe", None).contains(&Choice::Admin));
+    }
+}

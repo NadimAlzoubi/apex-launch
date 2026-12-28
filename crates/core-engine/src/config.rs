@@ -1,0 +1,280 @@
+//! `%APPDATA%\apex-launch\config.toml`.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::convert::CurrencyRates;
+
+/// Written on first run. Kept as text so the file explains itself; a test
+/// checks that it parses to `Config::default()`.
+pub const DEFAULT_TOML: &str = include_str!("default-config.toml");
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub hotkey: String,
+    pub startup: bool,
+    pub max_results: usize,
+    pub taskbar_button: bool,
+    pub appearance: Appearance,
+    pub index: IndexConfig,
+    pub clipboard: ClipboardConfig,
+    pub currency: CurrencyRates,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Appearance {
+    pub accent: String,
+    pub reduced_motion: ReducedMotion,
+    pub opacity: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReducedMotion {
+    System,
+    On,
+    Off,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct IndexConfig {
+    pub roots: Vec<PathBuf>,
+    pub ignore: Vec<String>,
+    pub include_hidden: bool,
+    pub use_usn_journal: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ClipboardConfig {
+    pub enabled: bool,
+    pub max_items: usize,
+    pub max_item_kb: usize,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            hotkey: "Alt+Space".into(),
+            startup: false,
+            max_results: 40,
+            taskbar_button: true,
+            appearance: Appearance::default(),
+            index: IndexConfig::default(),
+            clipboard: ClipboardConfig::default(),
+            currency: CurrencyRates { base: "USD".into(), ..CurrencyRates::default() },
+        }
+    }
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self { accent: "#7C8CFF".into(), reduced_motion: ReducedMotion::System, opacity: 0.96 }
+    }
+}
+
+impl Default for IndexConfig {
+    fn default() -> Self {
+        Self {
+            roots: Vec::new(),
+            ignore: [
+                "**/$RECYCLE.BIN",
+                "**/System Volume Information",
+                "**/Windows",
+                "**/Windows.old",
+                "**/node_modules",
+                "**/.git",
+                "**/.svn",
+                "**/.cargo/registry",
+                "**/.rustup",
+                "**/__pycache__",
+                "**/*.tmp",
+                "**/~$*",
+            ]
+            .map(String::from)
+            .to_vec(),
+            include_hidden: false,
+            use_usn_journal: true,
+        }
+    }
+}
+
+impl Default for ClipboardConfig {
+    fn default() -> Self {
+        Self { enabled: true, max_items: 500, max_item_kb: 256 }
+    }
+}
+
+impl Config {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut config: Self = toml::from_str(text).map_err(|e| e.to_string())?;
+        config.max_results = config.max_results.clamp(5, 200);
+        config.appearance.opacity = config.appearance.opacity.clamp(0.6, 1.0);
+        if parse_hex_color(&config.appearance.accent).is_none() {
+            return Err(format!("appearance.accent: {:?} is not a #RRGGBB color", config.appearance.accent));
+        }
+        config.hotkey.parse::<Hotkey>().map_err(|e| format!("hotkey: {e}"))?;
+        for pattern in &config.index.ignore {
+            globset::Glob::new(pattern).map_err(|e| format!("index.ignore: {e}"))?;
+        }
+        Ok(config)
+    }
+
+    /// Load `path`, creating it with commented defaults on first run.
+    pub fn load_or_create(path: &Path) -> Result<Self, String> {
+        match std::fs::read_to_string(path) {
+            // Notepad and PowerShell 5.1 may add a byte-order mark.
+            Ok(text) => Self::parse(text.trim_start_matches('\u{FEFF}')),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                std::fs::write(path, DEFAULT_TOML).map_err(|e| e.to_string())?;
+                Ok(Self::default())
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+/// Change a top-level on/off setting while keeping comments and layout.
+pub fn with_flag(text: &str, flag: &str, enabled: bool) -> String {
+    let line = format!("{flag} = {enabled}");
+    let mut replaced = false;
+    let mut in_root = true;
+    let mut lines: Vec<String> = Vec::new();
+    for original in text.lines() {
+        in_root &= !original.trim_start().starts_with('[');
+        let is_flag = original.split_once('=').is_some_and(|(key, _)| key.trim() == flag);
+        if in_root && is_flag && !replaced {
+            lines.push(line.clone());
+            replaced = true;
+        } else {
+            lines.push(original.to_owned());
+        }
+    }
+    if !replaced {
+        lines.insert(0, line);
+    }
+    lines.join("\n") + "\n"
+}
+
+pub fn parse_hex_color(text: &str) -> Option<[u8; 3]> {
+    let hex = text.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.is_ascii() {
+        return None;
+    }
+    let value = u32::from_str_radix(hex, 16).ok()?;
+    let [_, r, g, b] = value.to_be_bytes();
+    Some([r, g, b])
+}
+
+/// A hotkey as Win32 `RegisterHotKey` wants it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hotkey {
+    pub modifiers: u32,
+    pub key: u32,
+}
+
+impl std::str::FromStr for Hotkey {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let (mut modifiers, mut key) = (0, None);
+        for part in text.split('+').map(str::trim) {
+            let lower = part.to_ascii_lowercase();
+            let modifier = match lower.as_str() {
+                "alt" => 1,
+                "ctrl" | "control" => 2,
+                "shift" => 4,
+                "win" | "super" => 8,
+                _ => 0,
+            };
+            if modifier != 0 {
+                modifiers |= modifier;
+                continue;
+            }
+            let code = match lower.as_bytes() {
+                b"space" => 0x20,
+                b"tab" => 0x09,
+                b"enter" => 0x0D,
+                b"insert" => 0x2D,
+                b"home" => 0x24,
+                b"`" => 0xC0,
+                [c] if c.is_ascii_alphanumeric() => u32::from(c.to_ascii_uppercase()),
+                [b'f', digits @ ..] => std::str::from_utf8(digits)
+                    .ok()
+                    .and_then(|d| d.parse::<u32>().ok())
+                    .filter(|n| (1..=24).contains(n))
+                    .map(|n| 0x6F + n)
+                    .ok_or_else(|| format!("unknown key {part:?}"))?,
+                _ => return Err(format!("unknown key {part:?}")),
+            };
+            if key.replace(code).is_some() {
+                return Err("only one non-modifier key is allowed".into());
+            }
+        }
+        let key = key.ok_or("a non-modifier key is required")?;
+        if modifiers == 0 && !(0x70..=0x87).contains(&key) {
+            return Err("at least one of Alt, Ctrl, Shift or Win is required".into());
+        }
+        Ok(Self { modifiers, key })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_file_matches_defaults() {
+        assert_eq!(Config::parse(DEFAULT_TOML), Ok(Config::default()));
+    }
+
+    #[test]
+    fn partial_files_keep_other_defaults() {
+        let config = Config::parse("max_results = 1000\n[index]\nroots = ['D:\\work']").unwrap();
+        assert_eq!(config.max_results, 200);
+        assert_eq!(config.index.roots, [PathBuf::from(r"D:\work")]);
+        assert_eq!(config.index.ignore, IndexConfig::default().ignore);
+    }
+
+    #[test]
+    fn mistakes_are_reported() {
+        assert!(Config::parse("hotkey = 'Space'").unwrap_err().contains("hotkey"));
+        assert!(Config::parse("hotkye = 'Alt+Space'").is_err());
+        assert!(Config::parse("[appearance]\naccent = 'blue'").unwrap_err().contains("accent"));
+        assert!(Config::parse("[index]\nignore = ['a[']").unwrap_err().contains("ignore"));
+    }
+
+    #[test]
+    fn hotkeys() {
+        assert_eq!("Alt+Space".parse(), Ok(Hotkey { modifiers: 1, key: 0x20 }));
+        assert_eq!("ctrl + shift + k".parse(), Ok(Hotkey { modifiers: 6, key: 0x4B }));
+        assert_eq!("F12".parse(), Ok(Hotkey { modifiers: 0, key: 0x7B }));
+        for bad in ["", "Alt", "Alt+A+B", "Alt+F99", "Alt+Nope"] {
+            assert!(bad.parse::<Hotkey>().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn startup_edit_preserves_the_rest() {
+        let edited = with_flag(DEFAULT_TOML, "startup", true);
+        assert!(Config::parse(&edited).unwrap().startup);
+        assert_eq!(edited.lines().count(), DEFAULT_TOML.lines().count());
+        assert_eq!(with_flag("[index]\n", "startup", true), "startup = true\n[index]\n");
+    }
+
+    #[test]
+    fn load_or_create_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub/config.toml");
+        assert_eq!(Config::load_or_create(&path), Ok(Config::default()));
+        std::fs::write(&path, "\u{FEFF}startup = true").unwrap();
+        assert!(Config::load_or_create(&path).unwrap().startup);
+    }
+}

@@ -1,0 +1,57 @@
+# apex-launch configuration.
+# Apply changes with "> Reload configuration" or by restarting the app.
+
+# Global shortcut. Modifiers: Alt, Ctrl, Shift, Win.
+hotkey = "Alt+Space"
+
+# Start with Windows (current user only).
+startup = false
+
+# Most results shown for one query (5-200).
+max_results = 40
+
+# Show a search button on the taskbar.
+taskbar_button = true
+
+[appearance]
+accent = "#7C8CFF"
+# "system" follows the Windows "Show animations" setting; or "on" / "off".
+reduced_motion = "system"
+# Panel opacity, 0.6-1.0.
+opacity = 0.96
+
+[index]
+# Folders to index, for example ['C:\', 'D:\Projects'].
+# Empty means: your user folder plus every other fixed drive.
+roots = []
+# Glob patterns, matched against full paths, ignoring case.
+ignore = [
+    "**/$RECYCLE.BIN",
+    "**/System Volume Information",
+    "**/Windows",
+    "**/Windows.old",
+    "**/node_modules",
+    "**/.git",
+    "**/.svn",
+    "**/.cargo/registry",
+    "**/.rustup",
+    "**/__pycache__",
+    "**/*.tmp",
+    "**/~$*",
+]
+include_hidden = false
+# Use the NTFS change journal when Windows allows it.
+use_usn_journal = true
+
+[clipboard]
+# History is stored unencrypted in %LOCALAPPDATA%\apex-launch\apex.db.
+# Clips that password managers mark as private are never recorded.
+enabled = true
+max_items = 500
+max_item_kb = 256
+
+[currency]
+# Offline rates you maintain: how much of each currency one `base` buys.
+base = "USD"
+as_of = ""
+rates = {}

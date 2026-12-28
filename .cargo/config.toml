@@ -1,0 +1,13 @@
+# Loaded automatically by Cargo for every build in this workspace.
+
+# scripts/vendor-deps.ps1 writes .cargo/vendor.toml, which redirects crates.io
+# to the local ./vendor folder. It is optional, so online builds work without it.
+include = [{ path = "vendor.toml", optional = true }]
+
+[build]
+target = "x86_64-pc-windows-msvc"
+
+[target.x86_64-pc-windows-msvc]
+# Static CRT: the .exe does not need the Visual C++ Redistributable.
+# /Brepro: deterministic PE timestamps for reproducible builds.
+rustflags = ["-Ctarget-feature=+crt-static", "-Clink-arg=/Brepro"]

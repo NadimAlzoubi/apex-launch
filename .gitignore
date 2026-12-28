@@ -1,0 +1,7 @@
+/target
+/dist
+/vendor
+/.cargo/vendor.toml
+/certs
+*.pfx
+*.p12

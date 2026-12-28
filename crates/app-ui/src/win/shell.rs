@@ -1,0 +1,310 @@
+//! Opening things, allowlisted system actions, and startup registration.
+
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+use std::ptr::{null, null_mut};
+
+use core_engine::actions::Action;
+use core_engine::index::{App, Source};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::UI::Shell::{OAIF_EXEC, OPENASINFO, SHOpenWithDialog};
+use windows::core::PCWSTR;
+use windows_sys::Win32::Foundation::{ERROR_CANCELLED, ERROR_SUCCESS, GetLastError, HWND};
+use windows_sys::Win32::System::Power::SetSuspendState;
+use windows_sys::Win32::System::Registry::{
+    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+};
+use windows_sys::Win32::System::Shutdown::{EWX_LOGOFF, ExitWindowsEx, LockWorkStation};
+use windows_sys::Win32::UI::Shell::{
+    ILCreateFromPathW, ILFree, SHERB_NOCONFIRMATION, SHEmptyRecycleBinW, SHOpenFolderAndSelectItems,
+    ShellExecuteW,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+use super::{WindowId, wide};
+
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "apex-launch";
+
+/// Run shell work on its own COM thread, so that a slow network path or a
+/// security prompt never freezes the window. `failed` gets a message on error.
+pub fn in_background(
+    work: impl FnOnce() -> Result<(), String> + Send + 'static,
+    failed: impl FnOnce(&str) + Send + 'static,
+) {
+    std::thread::spawn(move || {
+        // SAFETY: first COM call on this new thread; the thread then ends.
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        if let Err(message) = work() {
+            failed(&message);
+        }
+    });
+}
+
+/// One program start, document or address, as ShellExecute takes it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Launch {
+    file: String,
+    arguments: String,
+    folder: Option<String>,
+    /// Ask for administrator rights, with the prompt belonging to this window.
+    admin: Option<WindowId>,
+}
+
+impl Launch {
+    fn new(file: impl Into<String>) -> Self {
+        Self { file: file.into(), ..Self::default() }
+    }
+
+    fn with(mut self, arguments: impl Into<String>) -> Self {
+        self.arguments = arguments.into();
+        self
+    }
+
+    pub fn elevate(mut self, window: WindowId) -> Self {
+        self.admin = Some(window);
+        self
+    }
+
+    pub fn run(&self) -> Result<(), String> {
+        let file = &self.file;
+        let operation = wide(if self.admin.is_some() { "runas" } else { "open" });
+        let (target, arguments) = (wide(file), wide(&self.arguments));
+        let folder = self.folder.as_deref().map(wide);
+        // SAFETY: every string is NUL-terminated and outlives the call.
+        let (code, error) = unsafe {
+            let code = ShellExecuteW(
+                self.admin.unwrap_or_default() as HWND,
+                operation.as_ptr(),
+                target.as_ptr(),
+                if self.arguments.is_empty() { null() } else { arguments.as_ptr() },
+                folder.as_ref().map_or(null(), |f| f.as_ptr()),
+                SW_SHOWNORMAL,
+            ) as usize;
+            (code, GetLastError())
+        };
+        match code {
+            33.. => Ok(()),
+            // "No" at the administrator prompt is an answer, not a failure.
+            _ if self.admin.is_some() && error == ERROR_CANCELLED => Ok(()),
+            2 | 3 => Err(format!("Not found: {file}")),
+            5 => Err(format!("Access denied: {file}")),
+            31 => Err(format!("No app is associated with {file}")),
+            _ => Err(format!("Windows could not open {file} (code {code})")),
+        }
+    }
+}
+
+fn execute(file: &str, arguments: Option<&str>) -> Result<(), String> {
+    Launch::new(file).with(arguments.unwrap_or_default()).run()
+}
+
+fn extension(path: &str) -> String {
+    Path::new(path).extension().map_or_else(String::new, |e| e.to_string_lossy().to_lowercase())
+}
+
+/// Does this program need a console window? Reads the PE header.
+fn is_console_program(path: &str) -> bool {
+    let read = || -> std::io::Result<u16> {
+        let mut file = std::fs::File::open(path)?;
+        let mut start = [0; 4];
+        file.seek(SeekFrom::Start(0x3C))?;
+        file.read_exact(&mut start)?;
+        let mut subsystem = [0; 2];
+        file.seek(SeekFrom::Start(u64::from(u32::from_le_bytes(start)) + 0x5C))?;
+        file.read_exact(&mut subsystem)?;
+        Ok(u16::from_le_bytes(subsystem))
+    };
+    read().is_ok_and(|subsystem| subsystem == 3)
+}
+
+/// How to start an app in the normal way.
+pub fn start(app: &App) -> Launch {
+    let mut launch = match app.source {
+        Source::Installed => return Launch::new(format!("shell:AppsFolder\\{}", app.target)),
+        Source::Setting => return Launch::new(&app.target),
+        Source::Tool => Launch::new(&app.target),
+        Source::Command => command(&app.target),
+    };
+    launch.folder = std::env::var("USERPROFILE").ok();
+    launch
+}
+
+/// Console programs such as `ipconfig` close as soon as they are done, so run
+/// them in a prompt that stays open.
+fn command(path: &str) -> Launch {
+    let script = matches!(&*extension(path), "cmd" | "bat");
+    // A percent sign would be expanded, even within quotes.
+    if (script || is_console_program(path)) && !path.contains('%') {
+        Launch::new(system_path("cmd.exe")).with(format!("/k \"\"{path}\"\""))
+    } else {
+        Launch::new(path)
+    }
+}
+
+/// How to start an app so that it can run as administrator. `None` for Store
+/// apps and Settings pages, which cannot.
+pub fn start_elevated(app: &App) -> Option<Launch> {
+    if app.source == Source::Command {
+        return Some(command(&app.target));
+    }
+    elevated(app.program.as_deref()?, &app.arguments)
+}
+
+/// The same for a file; `None` for documents.
+pub fn elevated(path: &str, arguments: &str) -> Option<Launch> {
+    match &*extension(path) {
+        "exe" | "cmd" | "bat" | "lnk" => Some(Launch::new(path).with(arguments)),
+        // Documents have no "runas"; elevate the program that opens them.
+        "msc" => Some(Launch::new(system_path("mmc.exe")).with(format!("\"{path}\" {arguments}").trim())),
+        "msi" => Some(Launch::new(system_path("msiexec.exe")).with(format!("/i \"{path}\""))),
+        _ => None,
+    }
+}
+
+pub fn open_file(path: &str) -> Launch {
+    Launch::new(path)
+}
+
+pub fn powershell_in(folder: &str) -> Launch {
+    let mut launch = Launch::new(system_path(r"WindowsPowerShell\v1.0\powershell.exe"));
+    launch.folder = Some(folder.into());
+    launch
+}
+
+/// Ask which program to open a file with.
+pub fn open_with(path: &str) -> Result<(), String> {
+    let path = wide(path);
+    let info =
+        OPENASINFO { pcszFile: PCWSTR(path.as_ptr()), pcszClass: PCWSTR::null(), oaifInFlags: OAIF_EXEC };
+    // An error here means the dialog was cancelled.
+    // SAFETY: `path` is NUL-terminated and outlives the modal dialog.
+    let _ = unsafe { SHOpenWithDialog(None, &info) };
+    Ok(())
+}
+
+/// Open the containing folder with the item selected.
+pub fn reveal(path: &str) -> Result<(), String> {
+    let text = wide(path);
+    // SAFETY: the id list is checked for null, used once, and freed.
+    unsafe {
+        let item = ILCreateFromPathW(text.as_ptr());
+        if item.is_null() {
+            return Err(format!("Not found: {path}"));
+        }
+        let result = SHOpenFolderAndSelectItems(item, 0, null(), 0);
+        ILFree(item);
+        if result < 0 { Err(format!("Could not open the folder of {path}")) } else { Ok(()) }
+    }
+}
+
+/// Programs come from System32 by full path, so a planted copy elsewhere on
+/// the search path cannot be started instead.
+fn system_path(program: &str) -> String {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    format!(r"{root}\System32\{program}")
+}
+
+fn system(program: &str, arguments: Option<&str>) -> Result<(), String> {
+    execute(&system_path(program), arguments)
+}
+
+/// Run a system action. Actions about the app itself are handled by the app.
+pub fn run(action: Action) -> Result<(), String> {
+    // SAFETY (all blocks): plain calls without pointer arguments.
+    let ok = match action {
+        Action::LockScreen => unsafe { LockWorkStation() != 0 },
+        Action::Sleep => unsafe { SetSuspendState(false, false, false) },
+        Action::SignOut => unsafe { ExitWindowsEx(EWX_LOGOFF, 0) != 0 },
+        Action::EmptyRecycleBin => {
+            // An already empty bin is reported as an error; both mean "empty".
+            unsafe { SHEmptyRecycleBinW(null_mut(), null(), SHERB_NOCONFIRMATION) };
+            true
+        }
+        Action::Restart => return system("shutdown.exe", Some("/r /t 0")),
+        Action::ShutDown => return system("shutdown.exe", Some("/s /t 0")),
+        Action::OpenSettings => return execute("ms-settings:", None),
+        Action::OpenTaskManager => return system("Taskmgr.exe", None),
+        Action::OpenControlPanel => return system("control.exe", None),
+        Action::OpenDeviceManager => return system("devmgmt.msc", None),
+        Action::OpenTerminal => return system(r"WindowsPowerShell\v1.0\powershell.exe", None),
+        Action::RebuildIndex
+        | Action::ClearClipboardHistory
+        | Action::EditConfig
+        | Action::ReloadConfig
+        | Action::Quit => return Err("handled by the app".into()),
+    };
+    if ok { Ok(()) } else { Err(format!("Windows refused: {}", action.info().title)) }
+}
+
+pub fn edit_config() -> Result<(), String> {
+    system("notepad.exe", Some(&format!("\"{}\"", super::config_path().display())))
+}
+
+pub fn startup_enabled() -> bool {
+    let (key, value) = (wide(RUN_KEY), wide(RUN_VALUE));
+    // SAFETY: only asks whether the value exists; no output buffer.
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+        ) == ERROR_SUCCESS
+    }
+}
+
+/// Add or remove the per-user "Run" entry for this executable.
+pub fn set_startup(enabled: bool) -> Result<(), String> {
+    let (key, value) = (wide(RUN_KEY), wide(RUN_VALUE));
+    if !enabled {
+        if startup_enabled() {
+            // SAFETY: both strings are NUL-terminated.
+            unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr()) };
+        }
+        return Ok(());
+    }
+    let program = std::env::current_exe().map_err(|e| e.to_string())?;
+    let command = wide(&format!("\"{}\" --hidden", program.display()));
+    // SAFETY: the byte length covers `command` including its NUL.
+    let result = unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            REG_SZ,
+            command.as_ptr().cast(),
+            size_of_val(command.as_slice()) as u32,
+        )
+    };
+    if result == ERROR_SUCCESS { Ok(()) } else { Err(format!("could not register startup (error {result})")) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn console_programs_keep_their_window() {
+        let ipconfig = system_path("ipconfig.exe");
+        let launch = command(&ipconfig);
+        assert_eq!(launch.file, system_path("cmd.exe"));
+        assert_eq!(launch.arguments, format!("/k \"\"{ipconfig}\"\""));
+        assert_eq!(command(&system_path("mspaint.exe")).arguments, "");
+    }
+
+    #[test]
+    fn elevation_goes_through_a_program() {
+        assert_eq!(elevated(r"C:\a b\x.EXE", "/s").unwrap(), Launch::new(r"C:\a b\x.EXE").with("/s"));
+        assert_eq!(
+            elevated(r"C:\s.msc", "").unwrap(),
+            Launch::new(system_path("mmc.exe")).with("\"C:\\s.msc\"")
+        );
+        assert_eq!(elevated(r"C:\report.pdf", ""), None);
+        let settings = App { target: "ms-settings:".into(), source: Source::Setting, ..App::default() };
+        assert_eq!(start_elevated(&settings), None);
+    }
+}
