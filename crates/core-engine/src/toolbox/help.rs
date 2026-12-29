@@ -8,6 +8,8 @@ const KEYS: &[(&str, &str)] = &[
     ("Tab", "Options of a tool result; otherwise the next category"),
     ("Ctrl+K, right-click", "All options of a result"),
     ("Ctrl+1 … Ctrl+9", "Choose a result directly"),
+    ("Ctrl+F", "Search in one folder, also on the network; there: its filters"),
+    ("Ctrl+L, F5", "In that tab: choose another folder, read it again"),
     ("Ctrl+Enter", "Show in folder"),
     ("Ctrl+Shift+Enter", "Run as administrator"),
     ("Shift+Enter", "Copy a clip or snippet without pasting"),
@@ -22,6 +24,10 @@ const PREFIXES: &[(&str, &str)] = &[
     ("cb:", "Clipboard history"),
     (";", "Snippets. ;name=text saves one; {{date}} {{time}} {{clipboard}} are filled in"),
     ("pdf:", "One kind of file: pdf: code: doc: img: audio: video: zip: dir: app: ext:xlsx"),
+    (
+        "size:>10mb",
+        "In folder: size:<100kb size:1mb-5mb date:today date:week date:30d date:2026 date:>2026-06",
+    ),
     ("~\\", "Browse folders: ~\\  D:\\  %APPDATA%\\"),
 ];
 

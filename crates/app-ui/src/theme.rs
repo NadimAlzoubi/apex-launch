@@ -14,11 +14,13 @@ pub const MONO: &[u8] = include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf"
 /// Transparent border around the panel that holds its shadow.
 pub const MARGIN: f32 = 32.0;
 pub const PANEL_WIDTH: f32 = 748.0;
-pub const PANEL_MAX_HEIGHT: f32 = 520.0;
+pub const PANEL_MAX_HEIGHT: f32 = 560.0;
 pub const WINDOW: [f32; 2] = [PANEL_WIDTH + 2.0 * MARGIN, PANEL_MAX_HEIGHT + 2.0 * MARGIN];
 pub const RADIUS: u8 = 14;
 pub const SEARCH_HEIGHT: f32 = 60.0;
 pub const SCOPES_HEIGHT: f32 = 36.0;
+/// The path and the filters of the "In folder" tab.
+pub const FOLDER_HEIGHT: f32 = 78.0;
 pub const FOOTER_HEIGHT: f32 = 38.0;
 pub const ROW_HEIGHT: f32 = 42.0;
 pub const HEADER_HEIGHT: f32 = 28.0;

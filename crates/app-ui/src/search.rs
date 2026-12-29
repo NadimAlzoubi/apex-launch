@@ -37,14 +37,24 @@ pub enum Scope {
     Apps,
     Files,
     Folders,
+    /// One folder, read directly; see `folder.rs`.
+    Folder,
     Clipboard,
     Snippets,
     Commands,
 }
 
 impl Scope {
-    pub const ALL: [Self; 7] =
-        [Self::All, Self::Apps, Self::Files, Self::Folders, Self::Clipboard, Self::Snippets, Self::Commands];
+    pub const ALL: [Self; 8] = [
+        Self::All,
+        Self::Apps,
+        Self::Files,
+        Self::Folders,
+        Self::Folder,
+        Self::Clipboard,
+        Self::Snippets,
+        Self::Commands,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -52,6 +62,7 @@ impl Scope {
             Self::Apps => "Apps",
             Self::Files => "Files",
             Self::Folders => "Folders",
+            Self::Folder => "In folder",
             Self::Clipboard => "Clipboard",
             Self::Snippets => "Snippets",
             Self::Commands => "Commands",
@@ -114,6 +125,8 @@ pub struct Request {
     pub input: String,
     pub scope: Scope,
     pub limit: usize,
+    /// Offered in `Scope::Folder` before anything is typed.
+    pub recent_folders: Vec<String>,
 }
 
 pub struct Response {
@@ -151,7 +164,7 @@ pub fn start(shared: Arc<Shared>, wake: impl Fn() + Send + 'static) -> (Sender<R
 /// keyboard layout.
 pub fn search(shared: &Shared, request: &Request) -> (Vec<Section>, Option<String>) {
     let sections = search_as_typed(shared, request);
-    if sections.is_empty() && !matches!(request.scope, Scope::Clipboard | Scope::Snippets) {
+    if sections.is_empty() && !matches!(request.scope, Scope::Clipboard | Scope::Snippets | Scope::Folder) {
         for input in keyboard::other_layout(request.input.trim()) {
             let sections = search_as_typed(shared, &Request { input: input.clone(), ..request.clone() });
             if !sections.is_empty() {
@@ -176,11 +189,42 @@ fn search_as_typed(shared: &Shared, request: &Request) -> Vec<Section> {
             let files = hits.into_iter().filter(|h| !matches!(h.kind, Kind::App | Kind::Folder)).take(limit);
             push(&mut sections, "Files", files.map(hit_row).collect());
         }
+        Scope::Folder => folders_to_search(shared, request, &mut sections),
         Scope::Clipboard => push(&mut sections, "Clipboard", clips(shared, text, limit)),
         Scope::Snippets => push(&mut sections, "Snippets", snippets(shared, text, limit)),
         Scope::Commands => push(&mut sections, "Commands", commands(text, limit)),
     }
     sections
+}
+
+/// Suggestions while the folder to search is being typed.
+fn folders_to_search(shared: &Shared, request: &Request, sections: &mut Vec<Section>) {
+    let text = request.input.trim();
+    let of_path = |path: &String| {
+        let name = path.rsplit('\\').next().unwrap_or_default();
+        Row {
+            title: if name.is_empty() { path.clone() } else { name.into() },
+            detail: if name.is_empty() { String::new() } else { path.clone() },
+            highlight: vec![],
+            item: Item::Hit(Hit {
+                name: name.into(),
+                path: path.clone(),
+                kind: Kind::Folder,
+                score: 0,
+                highlight: vec![],
+                detail: String::new(),
+            }),
+        }
+    };
+    if text.is_empty() {
+        push(sections, "Recent folders", request.recent_folders.iter().map(of_path).collect());
+        push(sections, "Drives", browse::drives().iter().map(of_path).collect());
+    } else if let Some(path) = browse::expand(text, |n| std::env::var(n).ok()) {
+        let folders = browse::list(&path, 5000).into_iter().filter(|h| h.kind == Kind::Folder);
+        push(sections, "Folders", folders.take(request.limit).map(hit_row).collect());
+    } else {
+        push(sections, "Folders", of_kind(shared, text, Kind::Folder, request.limit));
+    }
 }
 
 fn push(sections: &mut Vec<Section>, title: &'static str, rows: Vec<Row>) {
@@ -421,6 +465,16 @@ fn hit_row(hit: Hit) -> Row {
     Row { title: hit.name.clone(), detail, highlight: hit.highlight.clone(), item: Item::Hit(hit) }
 }
 
+/// A result of the folder search, which describes itself.
+pub fn found_row(hit: Hit) -> Row {
+    Row {
+        title: hit.name.clone(),
+        detail: hit.detail.clone(),
+        highlight: hit.highlight.clone(),
+        item: Item::Hit(hit),
+    }
+}
+
 fn shorten_home(path: &str) -> String {
     match std::env::var("USERPROFILE").ok().and_then(|home| path.strip_prefix(&home).map(str::to_owned)) {
         Some(rest) if rest.is_empty() || rest.starts_with('\\') => format!("~{rest}"),
@@ -526,7 +580,8 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let run = |input: &str, scope| {
-            let request = Request { generation: 0, input: input.into(), scope, limit: 10 };
+            let recent_folders = vec![r"\\nas\files".into()];
+            let request = Request { generation: 0, input: input.into(), scope, limit: 10, recent_folders };
             search(&shared, &request)
                 .0
                 .into_iter()
@@ -539,8 +594,19 @@ mod tests {
             [("Files", "report.pdf".into()), ("Folders", "reports".into())]
         );
         assert_eq!(run("report", Scope::Folders), [("Folders", "reports".into())]);
+        assert_eq!(run("report", Scope::Folder), [("Folders", "reports".into())]);
+        let typed = format!(r"{}\files\", dir.display());
+        assert_eq!(run(&typed, Scope::Folder), [("Folders", "files".into())]);
+        assert_eq!(run("", Scope::Folder)[0], ("Recent folders", "files".into()));
+        assert_eq!(run("", Scope::Folder)[1].0, "Drives");
         // The same keys with the Arabic layout active.
-        let request = Request { generation: 0, input: "قثحخقف".into(), scope: Scope::Files, limit: 10 };
+        let request = Request {
+            generation: 0,
+            input: "قثحخقف".into(),
+            scope: Scope::Files,
+            limit: 10,
+            recent_folders: vec![],
+        };
         let (sections, corrected) = search(&shared, &request);
         assert_eq!((&*sections[0].rows[0].title, corrected.as_deref()), ("report.pdf", Some("report")));
         let typed = format!(r"{}\files\rep", dir.display());

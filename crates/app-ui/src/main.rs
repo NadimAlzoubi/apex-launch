@@ -3,6 +3,7 @@
 
 mod app;
 mod edit;
+mod folder;
 mod menu;
 mod search;
 mod text;

@@ -74,7 +74,8 @@ impl Launcher {
             None if empty => 132.0,
             None => list_height,
         };
-        let chrome = theme::SEARCH_HEIGHT + theme::SCOPES_HEIGHT + theme::FOOTER_HEIGHT;
+        let bar_height = if self.scope == Scope::Folder { theme::FOLDER_HEIGHT } else { 0.0 };
+        let chrome = theme::SEARCH_HEIGHT + theme::SCOPES_HEIGHT + bar_height + theme::FOOTER_HEIGHT;
         let target = (chrome + list_height).min(theme::PANEL_MAX_HEIGHT);
         let height = self.motion.height.get_or_insert(target);
         moving |= Motion::approach(self.motion.enabled, height, target, dt);
@@ -101,10 +102,14 @@ impl Launcher {
         self.draw_search(ui, &painter, search);
         let scopes = Rect::from_min_size(search.left_bottom(), vec2(panel.width(), theme::SCOPES_HEIGHT));
         self.draw_scopes(ui, &painter, scopes);
-        painter.hline(panel.x_range().shrink(1.0), scopes.bottom(), Stroke::new(1.0, self.theme.hairline));
+        let bar = Rect::from_min_size(scopes.left_bottom(), vec2(panel.width(), bar_height));
+        if self.scope == Scope::Folder {
+            self.draw_folder_bar(ui, &painter, bar);
+        }
+        painter.hline(panel.x_range().shrink(1.0), bar.bottom(), Stroke::new(1.0, self.theme.hairline));
 
         let footer = Rect::from_min_max(pos2(panel.left(), panel.bottom() - theme::FOOTER_HEIGHT), panel.max);
-        let list = Rect::from_min_max(scopes.left_bottom(), footer.right_top());
+        let list = Rect::from_min_max(bar.left_bottom(), footer.right_top());
         if self.confirm.is_some() {
             self.draw_confirm(ui, &painter, list);
         } else if self.menu.is_some() {
@@ -137,17 +142,40 @@ impl Launcher {
             pos2(rect.left() + theme::PADDING + 32.0, rect.top()),
             pos2(rect.right() - theme::PADDING, rect.bottom()),
         );
-        let style = Style::new(20.0, self.theme.text);
-        if self.edit.text().is_empty() {
+        let in_folder = self.scope == Scope::Folder;
+        let hint = match in_folder {
+            true if self.folder.searches_contents() => "Search inside the files of this folder…",
+            true => "Search in this folder…",
+            false => "Search files, apps, settings, or calculate…",
+        };
+        if self.draw_field(ui, painter, field, 20.0, hint, false) {
+            self.leave_path();
+        }
+    }
+
+    /// A text field; true when it was clicked without having the focus.
+    fn draw_field(
+        &mut self,
+        ui: &Ui,
+        painter: &Painter,
+        field: Rect,
+        size: f32,
+        hint: &str,
+        is_path: bool,
+    ) -> bool {
+        let middle = field.center().y;
+        let focused = is_path == (self.scope == Scope::Folder && self.folder.on_path);
+        let edit = if is_path { &mut self.folder.path } else { &mut self.edit };
+        let style = Style::new(size, if is_path && !focused { self.theme.muted } else { self.theme.text });
+        if edit.text().is_empty() {
             // Same path as typed text, so both share a baseline.
-            let hint = "Search files, apps, settings, or calculate…";
-            let style = Style::new(20.0, self.theme.faint);
+            let style = Style::new(size, self.theme.faint);
             let line = self.text.line(painter, hint, style, field.width(), None);
             line.draw(painter, field.left() + 3.0, middle);
         }
-        let (cursor, selection) = (self.edit.cursor(), self.edit.selection());
+        let (cursor, selection) = (edit.cursor(), if focused { edit.selection() } else { 0..0 });
         let clipped = painter.with_clip_rect(field.intersect(painter.clip_rect()));
-        let line = self.text.line(&clipped, self.edit.text(), style, f32::INFINITY, None);
+        let line = self.text.line(&clipped, edit.text(), style, f32::INFINITY, None);
         // Right-to-left input sits at the right edge, as in any Arabic field.
         let mut left = if line.rtl { field.right() - 2.0 - line.width } else { field.left() + 1.0 };
         let caret = line.caret(cursor);
@@ -156,7 +184,8 @@ impl Launcher {
         left -= (left + caret - (field.right() - 2.0)).max(0.0);
 
         for (from, to) in line.spans(&selection) {
-            let area = Rect::from_x_y_ranges(left + from..=left + to, middle - 14.0..=middle + 14.0);
+            let area =
+                Rect::from_x_y_ranges(left + from..=left + to, middle - size * 0.7..=middle + size * 0.7);
             clipped.rect_filled(area, 2, self.theme.accent.gamma_multiply(0.35));
         }
         line.draw(&clipped, left, middle);
@@ -164,24 +193,27 @@ impl Launcher {
         // Solid just after typing, then blinking.
         let since_input = ui.input(|i| i.time - i.events.last().map_or(i.time - i.time % 1.06, |_| i.time));
         let caret_x = left + caret;
-        if since_input % 1.06 < 0.53 {
-            let bar = Rect::from_center_size(pos2(caret_x, middle), vec2(1.6, 23.0));
+        if focused && since_input % 1.06 < 0.53 {
+            let bar = Rect::from_center_size(pos2(caret_x, middle), vec2(1.6, size * 1.15));
             clipped.rect_filled(bar, 1, self.theme.accent);
         }
         ui.ctx().request_repaint_after(Duration::from_millis(530));
 
-        let response = ui.interact(field, ui.scope_id().with("field"), Sense::click_and_drag());
+        let response = ui.interact(field, ui.scope_id().with(("field", is_path)), Sense::click_and_drag());
         if response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+        }
+        if !focused {
+            return response.clicked();
         }
         if let Some(pointer) = response.interact_pointer_pos() {
             let at = line.hit(pointer.x - left);
             if response.double_clicked() {
-                self.edit.select_all();
+                edit.select_all();
             } else if response.drag_started() || response.clicked() {
-                self.edit.move_to(at, false);
+                edit.move_to(at, false);
             } else if response.dragged() {
-                self.edit.move_to(at, true);
+                edit.move_to(at, true);
             }
         }
         let cursor_rect = Rect::from_center_size(pos2(caret_x, middle), vec2(1.0, 24.0));
@@ -193,6 +225,54 @@ impl Launcher {
                 should_interrupt_composition: false,
             });
         });
+        false
+    }
+
+    /// Where to search, and the filters.
+    fn draw_folder_bar(&mut self, ui: &Ui, painter: &Painter, rect: Rect) {
+        let focused = self.folder.on_path;
+        let frame = Rect::from_min_size(
+            rect.min + vec2(theme::PADDING - 6.0, 2.0),
+            vec2(rect.width() - 2.0 * theme::PADDING + 12.0, 34.0),
+        );
+        let border = if focused { self.theme.accent.gamma_multiply(0.6) } else { self.theme.key_border };
+        painter.rect(frame, 8, self.theme.hover, Stroke::new(1.0, border), StrokeKind::Inside);
+        let icon = Rect::from_center_size(pos2(frame.left() + 19.0, frame.center().y), vec2(28.0, 28.0));
+        draw_folder_outline(painter, icon);
+        let field = Rect::from_min_max(pos2(frame.left() + 38.0, frame.top()), frame.max - vec2(10.0, 0.0));
+        let hint = "Which folder?  D:\\Work   \\\\server\\share   or part of its name";
+        if self.draw_field(ui, painter, field, 14.5, hint, true) {
+            return self.edit_path();
+        }
+
+        let mut x = frame.left();
+        let middle = frame.bottom() + 20.0;
+        let mut chosen = None;
+        for (index, button) in self.folder.buttons(self.edit.text()).into_iter().enumerate() {
+            let color = if button.active { self.theme.text } else { self.theme.muted };
+            let font = FontId::new(12.5, FontFamily::Proportional);
+            let label = sanitize(&button.label);
+            let galley = painter.layout(label, font, color, 150.0);
+            let chip = Rect::from_min_size(pos2(x, middle - 12.0), vec2(galley.size().x + 18.0, 24.0));
+            let response = ui.interact(chip, ui.scope_id().with(("filter", index)), Sense::click());
+            let (fill, border) = if button.active {
+                (self.theme.selected, self.theme.accent.gamma_multiply(0.5))
+            } else {
+                (
+                    if response.hovered() { self.theme.key_fill } else { self.theme.hover },
+                    self.theme.key_border,
+                )
+            };
+            painter.rect(chip, 7, fill, Stroke::new(1.0, border), StrokeKind::Inside);
+            painter.galley(chip.center() - galley.size() / 2.0, galley, color);
+            if response.clicked() {
+                chosen = Some(button.setting);
+            }
+            x = chip.right() + 6.0;
+        }
+        if let Some(setting) = chosen {
+            self.set_filter(setting);
+        }
     }
 
     fn draw_scopes(&mut self, ui: &Ui, painter: &Painter, rect: Rect) {
@@ -227,8 +307,7 @@ impl Launcher {
             x = chip.right() + 2.0;
         }
         if let Some(scope) = chosen {
-            self.scope = scope;
-            self.refresh();
+            self.set_scope(scope);
         }
     }
 
@@ -407,7 +486,49 @@ impl Launcher {
         }
     }
 
+    /// What to say in the "In folder" tab when there are no rows.
+    fn nothing_in_folder(&self) -> (&'static str, String) {
+        let Some(status) = self.folder.status.as_ref().filter(|_| !self.folder.on_path) else {
+            if self.folder.on_path && !self.folder.path.text().is_empty() {
+                return ("Press Enter to search there", "Any folder works, also \\\\server\\share".into());
+            }
+            return ("Searching…", String::new());
+        };
+        if let Some(problem) = &status.problem {
+            return ("This folder cannot be read", problem.clone());
+        }
+        if status.running {
+            let (count, what) = if self.folder.searches_contents() && status.read > 0 {
+                (status.read, "files read")
+            } else {
+                (status.items, "items")
+            };
+            return ("Searching…", format!("{} {what} so far", grouped(count)));
+        }
+        if self.folder.searches_contents() {
+            return (
+                "Not found inside the files",
+                "Text and Office files are read; PDF files are not".into(),
+            );
+        }
+        ("No results", "Ctrl+F changes the filters, Ctrl+L the folder".into())
+    }
+
     fn draw_empty(&mut self, painter: &Painter, rect: Rect) {
+        if self.scope == Scope::Folder {
+            let (title, detail) = self.nothing_in_folder();
+            for (offset, text, style) in [
+                (-11.0, title, Style::new(15.0, self.theme.text).font(Font::Semibold)),
+                (13.0, &*detail, Style::new(13.0, self.theme.muted)),
+            ] {
+                let space = rect.width() - 2.0 * theme::PADDING;
+                let text = sanitize(text);
+                let width = self.text.line(painter, &text, style, space, None).width.min(space);
+                let at = pos2(rect.center().x - width / 2.0, rect.center().y + offset);
+                self.text.draw(painter, at, &text, style, space, None);
+            }
+            return;
+        }
         let (title, detail) = match (self.shared.indexer.status(), self.scope) {
             (_, Scope::Clipboard) => ("No clips", "Text you copy appears here"),
             (_, Scope::Snippets) => ("No snippets", "Type  ;name=text  in All to save one"),
@@ -517,6 +638,13 @@ impl Launcher {
             &[("Enter", "Choose"), ("Esc", "Back")]
         } else {
             match self.selected_item() {
+                _ if self.scope == Scope::Folder && self.folder.on_path => {
+                    &[("Enter", "Search here"), ("Tab", "Continue path")]
+                }
+                Some(Item::Hit(_)) if self.scope == Scope::Folder => {
+                    &[("Enter", "Open"), ("Ctrl Enter", "Folder"), ("Ctrl F", "Filters")]
+                }
+                None if self.scope == Scope::Folder => &[("Ctrl F", "Filters"), ("Ctrl L", "Folder")],
                 Some(Item::Tool { .. }) => &own,
                 Some(Item::Run { .. }) => &[("Enter", "Run"), ("Ctrl Shift Enter", "Administrator")],
                 Some(Item::Hit(hit)) if hit.kind != Kind::App => {
@@ -565,6 +693,8 @@ impl Launcher {
             (self.theme.accent, notice.clone())
         } else if let Some(status) = self.tool_status() {
             (self.theme.accent, status)
+        } else if let Some(status) = self.folder_status() {
+            status
         } else {
             self.index_status()
         };
@@ -584,6 +714,29 @@ impl Launcher {
     /// What the tool on screen has to say, such as the current network speed.
     fn tool_status(&self) -> Option<String> {
         self.tool.as_ref()?.output.as_ref()?.status.clone()
+    }
+
+    fn folder_status(&self) -> Option<(Color32, String)> {
+        let status = self.folder.status.as_ref();
+        let status =
+            status.filter(|s| self.scope == Scope::Folder && !self.folder.on_path && s.problem.is_none())?;
+        let mut text = if status.read > 0 {
+            format!("{} files read", grouped(status.read))
+        } else {
+            format!("{} items", grouped(status.items))
+        };
+        text += &format!(", {} found", grouped(status.matches));
+        let shown = self.rows().count();
+        if status.matches > shown && shown > 0 {
+            text += &format!(", {shown} shown");
+        }
+        if status.unreadable > 0 {
+            text += &format!(", {} folders locked", grouped(status.unreadable));
+        }
+        if status.running {
+            return Some((Color32::from_rgb(240, 186, 88), format!("{text}…")));
+        }
+        Some((Color32::from_rgb(98, 204, 142), format!("{text}, {:.2} s", status.elapsed.as_secs_f32())))
     }
 
     fn index_status(&self) -> (Color32, String) {
@@ -726,6 +879,11 @@ fn draw_folder(painter: &Painter, rect: Rect) {
         Stroke::new(1.0, color.gamma_multiply(0.3)),
         StrokeKind::Inside,
     );
+    draw_folder_outline(painter, rect);
+}
+
+fn draw_folder_outline(painter: &Painter, rect: Rect) {
+    let color = Color32::from_rgb(240, 186, 88);
     let at = |x: f32, y: f32| -> Pos2 { rect.min + vec2(x, y) };
     let outline =
         vec![at(7.5, 9.0), at(12.0, 9.0), at(14.0, 11.2), at(20.5, 11.2), at(20.5, 19.5), at(7.5, 19.5)];

@@ -28,6 +28,13 @@ fn is_absolute(path: &str) -> bool {
         || (path.starts_with(r"\\") && bytes.get(2).is_some_and(|b| *b != b'\\'))
 }
 
+/// `C:\`, `D:\`, … including connected network drives.
+pub fn drives() -> Vec<String> {
+    // SAFETY: takes and changes nothing.
+    let mask = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
+    (0..26u8).filter(|i| mask & (1 << i) != 0).map(|i| format!("{}:\\", char::from(b'A' + i))).collect()
+}
+
 fn hit(name: &str, path: String, is_dir: bool, highlight: Vec<u32>) -> Hit {
     let kind = if is_dir { Kind::Folder } else { Kind::of_file(name) };
     Hit { name: name.into(), path, kind, score: 0, highlight, detail: String::new() }

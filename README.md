@@ -6,7 +6,7 @@ Press **Alt+Space** or click the magnifier on the taskbar, type, press **Enter**
 
 It needs no internet: no telemetry, no web results, no updates, no WebView2, no
 runtime to install. Only the network tools you start (`ping`, `scan`, `smb`,
-`ssh`) contact other computers. It is written in Rust with a native UI
+`ssh`) and network folders you search contact other computers. It is written in Rust with a native UI
 (egui), and bundles its fonts, including Arabic.
 
 ![Searching for cmd finds Command Prompt, with an option to run it as administrator](docs/screenshot.png)
@@ -51,6 +51,27 @@ it starts: choose *More info*, then *Run anyway*.
 | `Tab` | Options of a tool result; otherwise the next category (`Shift+Tab`: previous) |
 | `Ctrl+P` / `Ctrl+S` / `Shift+Del` | Pin a clip / save it as a snippet / remove it from the list |
 | `Esc`, or click elsewhere | Close |
+
+### Searching one folder
+
+`Ctrl+F` opens the **In folder** tab, which searches a folder you choose, also one
+that is not indexed, such as a USB drive or a network share (`\\server\share`).
+Results appear while the folder is still being read; after that every letter is
+answered from memory. *Search in this folder* under `Ctrl+K` does the same for a
+folder in the results.
+
+| Filter | Choices |
+| --- | --- |
+| Look for | Files and folders, files only, folders only |
+| Subfolders | On, or only the folder itself |
+| Inside files | Finds text in the files: text and code in UTF-8, UTF-16 or Windows-1256, Word, Excel, PowerPoint and OpenDocument |
+| Type | `pdf:` `doc:` `code:` `img:` `audio:` `video:` `zip:`, or `ext:xlsx,csv` |
+| Size | `size:>10mb`, `size:<100kb`, `size:1mb-5mb` |
+| Date | `date:today`, `date:week`, `date:30d`, `date:2026`, `date:>2026-06` |
+| Sort | Best match, newest, largest, name |
+
+`*.log` and `"exact text"` work too. Inside the tab, `Ctrl+F` lists the filters,
+`Ctrl+L` changes the folder and `F5` reads it again.
 
 ### Tools
 
@@ -187,6 +208,8 @@ marks its secrets. Turn the history off with `enabled = false` under
   how to do it.
 - A scheduled `sleep` needs apex-launch to keep running. A scheduled `shutdown`
   does not: Windows itself carries it out.
+- Searching inside files does not cover PDF files, old Office formats (`.doc`,
+  `.xls`), or files that OneDrive keeps online only.
 - `scan` only finds devices on your own network segment.
 - Screen readers cannot read the results yet.
 

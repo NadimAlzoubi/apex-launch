@@ -47,7 +47,7 @@ menu shortcut.
 ## Without questions
 
 ```powershell
-apex-launch-0.3.0-setup.exe /VERYSILENT /TASKS="startup,startmenu,path" /HOTKEY="Ctrl+Space" /CLIPBOARD=off
+apex-launch-0.4.0-setup.exe /VERYSILENT /TASKS="startup,startmenu,path" /HOTKEY="Ctrl+Space" /CLIPBOARD=off
 ```
 
 `/NOSTART` does not start the program afterwards. `/HOTKEY` accepts

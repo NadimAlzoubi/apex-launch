@@ -9,6 +9,7 @@ pub mod browse;
 pub mod config;
 pub mod convert;
 pub mod filters;
+pub mod folder;
 pub mod index;
 pub mod keyboard;
 pub mod math;

@@ -6,6 +6,7 @@ use core_engine::filters::Kind;
 use core_engine::index::App;
 use core_engine::toolbox::Effect;
 
+use crate::folder::Setting;
 use crate::search::{Item, Row};
 use crate::win::shell;
 
@@ -26,6 +27,10 @@ pub enum Choice {
     SaveAsSnippet,
     CloseWindow,
     Remove,
+    /// Search in this folder, in the "In folder" tab.
+    SearchHere,
+    /// A filter of that tab.
+    Folder(Setting),
     /// One of the extra choices of a tool result.
     Tool(usize),
 }
@@ -59,6 +64,9 @@ impl Menu {
                     None => shell::elevated(&hit.path, "").is_some(),
                 };
                 add(Choice::Default, "Open", "Enter");
+                if is_folder {
+                    add(Choice::SearchHere, "Search in this folder", "");
+                }
                 if elevates && !is_folder {
                     add(Choice::Admin, "Run as administrator", "Ctrl Shift Enter");
                 }

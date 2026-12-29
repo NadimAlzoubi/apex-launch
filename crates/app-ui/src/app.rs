@@ -22,6 +22,7 @@ use parking_lot::{Mutex, RwLock};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::edit::Edit;
+use crate::folder::{self, FolderTab, News, Setting};
 use crate::menu::{Choice, Menu};
 use crate::search::{self, Item, Request, Response, Row, Scope, Section, Shared};
 use crate::text::{TextEngine, is_rtl_char};
@@ -94,6 +95,7 @@ pub struct Launcher {
     pub(crate) icons: Icons,
 
     pub(crate) edit: Edit,
+    pub(crate) folder: FolderTab,
     pub(crate) scope: Scope,
     pub(crate) sections: Vec<Section>,
     /// What the search found, without the tool.
@@ -104,6 +106,8 @@ pub struct Launcher {
     /// Hidden frames left in which the window may still be about to appear.
     first_frames: u8,
     pub(crate) selected: usize,
+    /// The list belongs to the current input.
+    answered: bool,
     pub(crate) corrected: Option<String>,
     pub(crate) confirm: Option<Confirm>,
     pub(crate) menu: Option<Menu>,
@@ -214,6 +218,10 @@ impl Launcher {
             icons: Icons::start(ctx.clone()),
             config,
             edit: Edit::default(),
+            folder: FolderTab::new(data.join("folders.txt"), {
+                let wake = ctx.clone();
+                move || wake.request_repaint()
+            }),
             scope: Scope::All,
             sections: Vec::new(),
             results: Vec::new(),
@@ -221,6 +229,7 @@ impl Launcher {
             enter_early: false,
             first_frames: 3,
             selected: 0,
+            answered: false,
             corrected: None,
             confirm: None,
             menu: None,
@@ -272,6 +281,7 @@ impl Launcher {
     pub(crate) fn hide(&mut self, ctx: &egui::Context) {
         // Nothing keeps running or measuring behind a hidden window.
         self.toolbox.close();
+        self.folder.rest();
         if self.tool.take().is_some() {
             self.sections.clear();
             self.confirm = None;
@@ -287,8 +297,134 @@ impl Launcher {
     pub(crate) fn refresh(&mut self) {
         self.generation += 1;
         self.selected = 0;
-        self.request();
+        self.answered = false;
+        if self.scope == Scope::Folder {
+            self.search_folder(false);
+        } else {
+            self.folder.rest();
+            self.request();
+        }
         self.call_tool(false);
+    }
+
+    fn search_folder(&mut self, reload: bool) {
+        // A path typed or pasted into the wrong field.
+        if !self.folder.on_path && folder::is_path(self.edit.text()) {
+            self.folder.path.set(self.edit.text());
+            self.folder.on_path = true;
+            self.edit.set("");
+        }
+        self.folder.on_path |= self.folder.root.is_none();
+        if self.folder.on_path {
+            self.folder.rest();
+            self.request();
+        } else {
+            self.folder.ask(self.generation, self.edit.text(), reload);
+        }
+    }
+
+    pub(crate) fn set_scope(&mut self, scope: Scope) {
+        if (self.scope == Scope::Folder) != (scope == Scope::Folder) {
+            // Nothing of the old list means anything there.
+            self.results.clear();
+            self.sections.clear();
+            self.corrected = None;
+            self.folder.leave_path();
+        }
+        self.scope = scope;
+        self.refresh();
+    }
+
+    /// The field that typing goes to.
+    pub(crate) fn field(&mut self) -> &mut Edit {
+        if self.scope == Scope::Folder && self.folder.on_path {
+            &mut self.folder.path
+        } else {
+            &mut self.edit
+        }
+    }
+
+    /// Type a path; the old one is selected, ready to be replaced.
+    pub(crate) fn edit_path(&mut self) {
+        self.folder.on_path = true;
+        self.folder.path.select_all();
+        self.show_folders();
+    }
+
+    /// Suggest folders, whatever is in the path field.
+    fn show_folders(&mut self) {
+        self.results.clear();
+        self.sections.clear();
+        self.corrected = None;
+        self.refresh();
+    }
+
+    /// Search in the folder that was typed or selected.
+    fn pick_folder(&mut self) {
+        let typed = core_engine::folder::root(self.folder.path.text());
+        let selected = match self.selected_item() {
+            Some(Item::Hit(hit)) if self.answered => Some(hit.path.clone()),
+            _ => None,
+        };
+        // Whatever was typed in full counts, unless another row was selected.
+        let is_listed = typed.as_ref().is_some_and(|t| {
+            self.rows().any(|r| matches!(&r.item, Item::Hit(h) if h.path.eq_ignore_ascii_case(t)))
+        });
+        let path = if self.selected == 0 && is_listed { typed } else { selected.or(typed) };
+        match path {
+            Some(path) => self.search_in(&path),
+            None => self.set_notice("Type a full path, such as D:\\Work or \\\\server\\share"),
+        }
+    }
+
+    fn search_in(&mut self, path: &str) {
+        if self.folder.choose(path) {
+            self.results.clear();
+            self.sections.clear();
+            self.set_scope(Scope::Folder);
+        }
+    }
+
+    /// Back to the search text, with the folder that was typed if it is a path.
+    pub(crate) fn leave_path(&mut self) {
+        match core_engine::folder::root(self.folder.path.text()) {
+            Some(path) => self.search_in(&path),
+            None if self.folder.root.is_some() => {
+                self.folder.leave_path();
+                self.show_folders();
+            }
+            None => {}
+        }
+    }
+
+    pub(crate) fn set_filter(&mut self, setting: Setting) {
+        if let Setting::Ask(group) = setting {
+            self.menu = Some(self.folder.menu(Some(group), self.edit.text()));
+            return;
+        }
+        if let Some(text) = self.folder.apply(setting, self.edit.text()) {
+            self.edit.set(&text);
+        }
+        self.refresh();
+    }
+
+    fn receive_folder(&mut self) {
+        while let Some(news) = self.folder.receive(self.generation) {
+            let News::Hits(hits, corrected) = news else { continue };
+            // Rows move while results come in; the chosen one stays chosen.
+            let chosen = match self.selected_item() {
+                Some(Item::Hit(hit)) if self.selected > 0 && self.answered => Some(hit.path.clone()),
+                _ => None,
+            };
+            let at = chosen.and_then(|path| hits.iter().position(|h| h.path == path));
+            let title = if self.folder.searches_contents() { "Inside files" } else { "Results" };
+            let rows: Vec<Row> = hits.into_iter().map(search::found_row).collect();
+            self.results = if rows.is_empty() { Vec::new() } else { vec![Section { title, rows }] };
+            self.corrected = corrected;
+            self.selected = at.unwrap_or(if self.answered { self.selected } else { 0 });
+            self.answered = true;
+            self.arrange();
+        }
     }
 
     /// Run the tool named by the input, if there is one. `started` allows its
@@ -342,12 +478,19 @@ impl Launcher {
         self.selected = self.selected.min(self.rows().count().saturating_sub(1));
     }
 
-    fn request(&self) {
+    fn request(&mut self) {
+        let of_folder = self.scope == Scope::Folder;
+        if of_folder && !self.folder.on_path {
+            return; // answered by the folder search
+        }
+        let input = self.field().text().to_owned();
+        let recent_folders = if of_folder { self.folder.recent().to_vec() } else { Vec::new() };
         let _ = self.requests.send(Request {
             generation: self.generation,
-            input: self.edit.text().to_owned(),
+            input,
             scope: self.scope,
             limit: self.config.max_results,
+            recent_folders,
         });
     }
 
@@ -407,9 +550,11 @@ impl Launcher {
             if response.generation == self.generation {
                 self.results = response.sections;
                 self.corrected = response.corrected;
+                self.answered = true;
                 self.arrange();
             }
         }
+        self.receive_folder();
         while let Ok(reply) = self.replies.try_recv() {
             let current = reply.generation == self.generation && self.visible;
             if let Some(tool) = self.tool.as_mut().filter(|_| current) {
@@ -427,6 +572,14 @@ impl Launcher {
             // The list still belongs to earlier input.
             self.enter_early = true;
             return;
+        }
+        if self.scope == Scope::Folder {
+            if self.folder.on_path && mode == Mode::Open {
+                return self.pick_folder();
+            }
+            if !self.answered {
+                return; // the list still belongs to earlier input
+            }
         }
         let Some(item) = self.selected_item().cloned() else { return };
         match item {
@@ -673,7 +826,7 @@ impl Launcher {
     pub(crate) fn open_menu(&mut self) {
         let Some(row) = self.rows().nth(self.selected).cloned() else { return };
         let app = if let Item::Hit(hit) = &row.item { self.app_of(hit) } else { None };
-        self.menu = Menu::of(&row, app.as_ref(), self.edit.text().is_empty());
+        self.menu = Menu::of(&row, app.as_ref(), self.edit.text().is_empty() && self.scope == Scope::All);
     }
 
     pub(crate) fn choose(&mut self, ctx: &egui::Context, choice: Choice) {
@@ -686,6 +839,7 @@ impl Launcher {
             Choice::Pin => return self.toggle_pin(),
             Choice::SaveAsSnippet => return self.snippet_from_clip(),
             Choice::Remove => return self.remove_selected(),
+            Choice::Folder(setting) => return self.set_filter(setting),
             _ => {}
         }
         match self.selected_item().cloned() {
@@ -703,6 +857,10 @@ impl Launcher {
             Some(Item::Hit(hit)) => {
                 let file = self.app_of(&hit).map_or(Some(hit.path.clone()), |a| a.program);
                 match (choice, file) {
+                    (Choice::SearchHere, _) => {
+                        self.edit.set("");
+                        self.search_in(&hit.path);
+                    }
                     (Choice::CopyName, _) => {
                         self.copy(&hit.name, "Copied name");
                     }
@@ -817,8 +975,8 @@ impl Launcher {
     }
 
     fn copy_selected(&mut self) {
-        if !self.edit.selection().is_empty() {
-            let text = self.edit.selected().to_owned();
+        if !self.field().selection().is_empty() {
+            let text = self.field().selected().to_owned();
             self.copy(&text, "Copied");
             return;
         }
@@ -862,13 +1020,22 @@ impl Launcher {
             self.edit.set(&format!(";name={body}"));
             self.edit.move_to(1, false);
             self.edit.move_to(5, true);
-            self.scope = Scope::All;
-            self.refresh();
+            self.set_scope(Scope::All);
         }
     }
 
     /// Forget a clip, a snippet, or a recent entry. Never touches files.
     fn remove_selected(&mut self) {
+        if self.scope == Scope::Folder {
+            if let Some(Item::Hit(hit)) = self.selected_item().cloned()
+                && self.folder.on_path
+                && self.folder.path.text().is_empty()
+            {
+                self.folder.forget(&hit.path);
+                self.refresh();
+            }
+            return;
+        }
         let store = self.shared.store.lock();
         let result = match self.selected_item() {
             Some(Item::Clip(clip)) => store.delete_clip(clip.id),
@@ -902,7 +1069,7 @@ impl Launcher {
                 egui::Event::Text(text) | egui::Event::Ime(egui::ImeEvent::Commit(text))
                     if self.confirm.is_none() && self.menu.is_none() =>
                 {
-                    self.edit.insert(&text);
+                    self.field().insert(&text);
                     self.refresh();
                 }
                 _ => {}
@@ -949,6 +1116,21 @@ impl Launcher {
 
     /// While browsing, continue the typed path with the selected entry.
     fn complete_path(&mut self) -> bool {
+        if self.scope == Scope::Folder && self.folder.on_path {
+            // The first row of a listed folder is that folder itself.
+            let typed = self.folder.path.text().trim_end_matches('\\').to_owned();
+            let next = self.rows().skip(self.selected).find_map(|row| match &row.item {
+                Item::Hit(hit) if !hit.path.trim_end_matches('\\').eq_ignore_ascii_case(&typed) => {
+                    Some(hit.path.trim_end_matches('\\').to_owned() + "\\")
+                }
+                _ => None,
+            });
+            if let Some(path) = next.filter(|_| self.answered) {
+                self.folder.path.set(&path);
+                self.refresh();
+            }
+            return true;
+        }
         if !matches!(router::route(self.edit.text()), Route::Path(_)) || self.scope != Scope::All {
             return false;
         }
@@ -970,10 +1152,15 @@ impl Launcher {
     fn key(&mut self, ctx: &egui::Context, key: Key, repeat: bool, modifiers: Modifiers) {
         let count = self.rows().count();
         let (ctrl, shift) = (modifiers.ctrl, modifiers.shift);
-        let before = self.edit.text().len();
+        let in_folder = self.scope == Scope::Folder;
+        let before = self.field().text().len();
         // The arrow keys move visually, so they flip in right-to-left text.
-        let rtl = self.edit.text().chars().find(|c| c.is_alphabetic()).is_some_and(is_rtl_char);
+        let rtl = self.field().text().chars().find(|c| c.is_alphabetic()).is_some_and(is_rtl_char);
         match key {
+            Key::Escape if in_folder && self.folder.on_path && self.folder.root.is_some() => {
+                self.folder.leave_path();
+                self.show_folders();
+            }
             Key::Escape => self.hide(ctx),
             Key::ArrowDown if count > 0 => self.selected = (self.selected + 1) % count,
             Key::ArrowUp if count > 0 => self.selected = (self.selected + count - 1) % count,
@@ -991,32 +1178,43 @@ impl Launcher {
             Key::Tab if !shift && self.complete_path() => {}
             Key::Tab if !shift && self.tool_has_options() => self.open_menu(),
             Key::Tab => {
-                self.scope = self.scope.next(shift);
-                self.refresh();
+                self.set_scope(self.scope.next(shift));
             }
-            Key::ArrowLeft => self.edit.step(rtl, ctrl, shift),
-            Key::ArrowRight => self.edit.step(!rtl, ctrl, shift),
-            Key::Home => self.edit.move_to(0, shift),
-            Key::End => self.edit.move_to(usize::MAX, shift),
-            Key::Backspace => self.edit.delete(false, ctrl),
+            Key::ArrowLeft => self.field().step(rtl, ctrl, shift),
+            Key::ArrowRight => self.field().step(!rtl, ctrl, shift),
+            Key::Home => self.field().move_to(0, shift),
+            Key::End => self.field().move_to(usize::MAX, shift),
+            Key::Backspace => self.field().delete(false, ctrl),
             Key::Delete if shift => self.remove_selected(),
-            Key::Delete => self.edit.delete(true, ctrl),
-            Key::A if ctrl => self.edit.select_all(),
+            Key::Delete => self.field().delete(true, ctrl),
+            Key::A if ctrl => self.field().select_all(),
             Key::C if ctrl => self.copy_selected(),
             Key::X if ctrl => {
-                let cut = self.edit.selected().to_owned();
+                let cut = self.field().selected().to_owned();
                 if !cut.is_empty() && self.copy(&cut, "Cut") {
-                    self.edit.insert("");
+                    self.field().insert("");
                 }
             }
             Key::V if ctrl => {
                 if let Some(text) = clipboard::text(self.host.window()) {
                     // Far beyond any query; keeps a stray huge paste cheap.
-                    self.edit.insert(&text[..text.floor_char_boundary(4000)]);
+                    self.field().insert(&text[..text.floor_char_boundary(4000)]);
                     self.refresh();
                 }
             }
             Key::K if ctrl && !repeat => self.open_menu(),
+            Key::F if ctrl && !repeat => {
+                if !in_folder {
+                    self.set_scope(Scope::Folder);
+                } else if !self.folder.on_path {
+                    self.menu = Some(self.folder.menu(None, self.edit.text()));
+                }
+            }
+            Key::L if ctrl && in_folder => self.edit_path(),
+            Key::F5 if in_folder && !self.folder.on_path && !repeat => {
+                self.generation += 1;
+                self.search_folder(true);
+            }
             Key::P if ctrl => self.toggle_pin(),
             Key::S if ctrl => self.snippet_from_clip(),
             _ if ctrl && !repeat => {
@@ -1038,7 +1236,7 @@ impl Launcher {
             }
             _ => {}
         }
-        if matches!(key, Key::Backspace | Key::Delete | Key::X) && self.edit.text().len() != before {
+        if matches!(key, Key::Backspace | Key::Delete | Key::X) && self.field().text().len() != before {
             self.refresh();
         }
     }
