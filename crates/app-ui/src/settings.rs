@@ -4,6 +4,8 @@
 use std::borrow::Cow;
 use std::path::PathBuf;
 
+#[cfg(feature = "tool-download")]
+use core_engine::config::Connections;
 use core_engine::config::{Config, Hotkey, Language, ThemeChoice, parse_hex_color};
 use eframe::egui::{Key, Modifiers};
 
@@ -13,6 +15,14 @@ const LANGUAGES: [(&str, Language); 3] =
     [("As Windows", Language::System), ("English", Language::En), ("العربية", Language::Ar)];
 const THEMES: [(&str, ThemeChoice); 3] =
     [("As Windows", ThemeChoice::System), ("Dark", ThemeChoice::Dark), ("Light", ThemeChoice::Light)];
+
+#[cfg(feature = "tool-download")]
+const CONNECTIONS: [(&str, Connections); 4] = [
+    ("Automatic", Connections::Auto),
+    ("6", Connections::Six),
+    ("16", Connections::Sixteen),
+    ("32", Connections::ThirtyTwo),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
@@ -26,6 +36,8 @@ pub enum Field {
     Preview,
     #[cfg(feature = "tool-net-live")]
     Speed,
+    #[cfg(feature = "tool-download")]
+    Connections,
     History,
     Clipboard,
     Results,
@@ -89,6 +101,15 @@ pub fn entries(config: &Config) -> Vec<Entry> {
         of(Field::Preview, "Preview next to the results", Control::Switch(config.preview)),
         #[cfg(feature = "tool-net-live")]
         of(Field::Speed, "Network speed at the top", Control::Switch(config.speed_bar)),
+        #[cfg(feature = "tool-download")]
+        of(
+            Field::Connections,
+            "Connections for a download",
+            Control::Choice(
+                CONNECTIONS.map(|c| c.0).into(),
+                CONNECTIONS.iter().position(|c| c.1 == config.download_connections),
+            ),
+        ),
         of(Field::History, "Remember searches", Control::Switch(config.search_history)),
         of(
             Field::Clipboard,
@@ -141,6 +162,11 @@ pub fn change(config: &mut Config, field: Field, change: Change) {
         Field::Preview => config.preview = !config.preview,
         #[cfg(feature = "tool-net-live")]
         Field::Speed => config.speed_bar = !config.speed_bar,
+        #[cfg(feature = "tool-download")]
+        Field::Connections => {
+            let at = CONNECTIONS.iter().position(|c| c.1 == config.download_connections);
+            config.download_connections = CONNECTIONS[step(at, CONNECTIONS.len())].1;
+        }
         Field::History => config.search_history = !config.search_history,
         Field::Clipboard => config.clipboard.enabled = !config.clipboard.enabled,
         Field::Results => {

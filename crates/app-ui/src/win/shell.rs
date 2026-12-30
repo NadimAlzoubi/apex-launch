@@ -291,7 +291,7 @@ pub fn pick_files(owner: WindowId, many: bool, kinds: Option<(&str, &str)>) -> V
 }
 
 /// Where browsers save files.
-#[cfg(feature = "tool-phone")]
+#[cfg(any(feature = "tool-phone", feature = "tool-download"))]
 pub fn downloads() -> Option<PathBuf> {
     use windows::Win32::UI::Shell::{FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
     // SAFETY: the path is copied and freed.

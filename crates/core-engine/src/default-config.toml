@@ -22,6 +22,10 @@ preview = true
 # Show the download and upload speed of the network at the top of the window.
 speed_bar = true
 
+# Connections for one download: "auto" adds more as long as that makes it
+# faster; "6", "16" and "32" are fixed.
+download_connections = "auto"
+
 # Remember searches that led to something, for Ctrl+H.
 search_history = true
 

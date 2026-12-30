@@ -131,6 +131,15 @@ pub static SPECS: &[Spec] = &[
     spec("pdf", &[], "pdf merge", "Merge, split, compress, sign and protect PDF files", "PDF", || {
         Box::new(desk::pdf)
     }),
+    #[cfg(feature = "tool-download")]
+    spec(
+        "get",
+        &["download", "تنزيل", "تحميل", "نزل"],
+        "get https://…",
+        "Download a file over several connections, and continue it later",
+        "GET",
+        || Box::new(desk::get),
+    ),
     spec("rename", &["تسمية"], "rename", "Rename many files at once, with undo", "ABC", || {
         Box::new(desk::rename)
     }),
@@ -312,6 +321,9 @@ pub enum Effect {
     Do(Task),
     /// Open the page for this work, with these files.
     Work(crate::desk::Job, Vec<PathBuf>),
+    /// Open the list of downloads, and add this one.
+    #[cfg(feature = "tool-download")]
+    Download(Option<(String, Option<[u8; 32]>)>),
     /// Open the page that connects a phone, offering these files.
     #[cfg(feature = "tool-phone")]
     Phone(Vec<PathBuf>),

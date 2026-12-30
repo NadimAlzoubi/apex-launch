@@ -21,6 +21,8 @@ use crate::win::{self, clipboard, shell};
 pub enum Page {
     Search,
     Desk,
+    #[cfg(feature = "tool-download")]
+    Downloads,
     #[cfg(feature = "tool-net-live")]
     Speed,
     #[cfg(feature = "tool-phone")]
@@ -198,6 +200,10 @@ impl Launcher {
         if self.speed_page.is_some() {
             return Page::Speed;
         }
+        #[cfg(feature = "tool-download")]
+        if self.downloads_page.is_some() && self.settings.is_none() {
+            return Page::Downloads;
+        }
         #[cfg(feature = "tool-phone")]
         if self.phone.is_some() && self.settings.is_none() {
             return Page::Phone;
@@ -231,6 +237,10 @@ impl Launcher {
     pub(crate) fn add_files(&mut self, mut files: Vec<PathBuf>) {
         #[cfg(feature = "tool-net-live")]
         if self.page() == Page::Speed {
+            return;
+        }
+        #[cfg(feature = "tool-download")]
+        if self.page() == Page::Downloads {
             return;
         }
         #[cfg(feature = "tool-phone")]
@@ -409,6 +419,10 @@ impl Launcher {
         if self.page() == Page::Speed {
             return;
         }
+        #[cfg(feature = "tool-download")]
+        if self.page() == Page::Downloads {
+            return;
+        }
         #[cfg(feature = "tool-phone")]
         if self.page() == Page::Phone {
             return self.phone_text(text);
@@ -424,6 +438,10 @@ impl Launcher {
         #[cfg(feature = "tool-net-live")]
         if self.page() == Page::Speed {
             return self.speed_key(key, repeat, modifiers);
+        }
+        #[cfg(feature = "tool-download")]
+        if self.page() == Page::Downloads {
+            return self.downloads_key(ctx, key, repeat, modifiers);
         }
         #[cfg(feature = "tool-phone")]
         if self.page() == Page::Phone {
@@ -525,6 +543,10 @@ impl Launcher {
         if self.page() == Page::Speed {
             return vec![("Ctrl T", "Pin"), ("Esc", "Back")];
         }
+        #[cfg(feature = "tool-download")]
+        if self.page() == Page::Downloads {
+            return self.downloads_keys();
+        }
         #[cfg(feature = "tool-phone")]
         if self.page() == Page::Phone {
             return vec![("Ctrl O", "Add files"), ("Esc", "Back")];
@@ -543,6 +565,10 @@ impl Launcher {
         #[cfg(feature = "tool-net-live")]
         if self.page() == Page::Speed {
             return Some("What moves now, not the most the line can carry".into());
+        }
+        #[cfg(feature = "tool-download")]
+        if self.page() == Page::Downloads {
+            return Some("Downloads go on while the window is closed".into());
         }
         #[cfg(feature = "tool-phone")]
         if self.page() == Page::Phone {

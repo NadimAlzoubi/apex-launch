@@ -58,6 +58,11 @@ impl Launcher {
             self.draw_speed(ui, ink, top, body);
             return false;
         }
+        #[cfg(feature = "tool-download")]
+        if self.page() == Page::Downloads {
+            self.draw_downloads(ui, ink, top, body);
+            return false;
+        }
         #[cfg(feature = "tool-phone")]
         if self.page() == Page::Phone {
             self.draw_phone(ui, ink, top, body);

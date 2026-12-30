@@ -219,7 +219,8 @@ fn find_conflicts(steps: &mut [Step]) {
 }
 
 /// Never replaces a file, unlike `std::fs::rename`.
-fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+/// Fails when the new name is taken.
+pub(crate) fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
     let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
     let (from, to) = (wide(from), wide(to));
     // SAFETY: both are NUL-terminated and live until the call returns.

@@ -1,5 +1,7 @@
 # apex-launch
 
+<a href="README.ar.md"><img src="docs/button-arabic.svg" alt="اقرأ بالعربية" height="36"></a>
+
 An offline launcher, instant file search and toolbox for Windows, in one `.exe`:
 PDF tools, bulk renaming, files, scans and text between phone and PC, and this
 PC shown and controlled on the phone.
@@ -7,7 +9,7 @@ Press **Alt+Space** or click the golden peak on the taskbar, type, press **Enter
 
 It needs no internet: no telemetry, no web results, no updates, no WebView2, no
 runtime to install. Only the network tools you start (`ping`, `scan`, `smb`,
-`ssh`), the phone page while it is open, and network folders you search contact
+`ssh`, `get`), the phone page while it is open, and network folders you search contact
 other computers. It is written in Rust with a native UI
 (egui) in English or Arabic, light or dark, and bundles its fonts.
 
@@ -172,6 +174,7 @@ shows its administrator prompt only for changes that need it.
 | Type | To get | Feature flag |
 | --- | --- | --- |
 | `pdf` | [PDF tools](#pdf-tools) | `tool-pdf` |
+| `get https://…` (`download`) | [Download a file](#downloads) over several connections | `tool-download` |
 | `rename` | [Rename many files](#renaming-many-files) | |
 | `phone` (`send`, `receive`) | [Exchange with a phone](#phone) | `tool-phone` |
 | `remote` (`screen`) | [This PC on the phone](#this-pc-on-the-phone), with control | `tool-phone` |
@@ -204,13 +207,39 @@ shows its administrator prompt only for changes that need it.
 
 A tool is created when you type its name and stopped when the window closes;
 its last result stays in the list. Nothing measures while the window is hidden. Only a PDF
-or renaming job, and the phone page, continue while the window is hidden.
+or renaming job, a download, and the phone page, continue while the window is hidden.
+
+### Downloads
+
+`get https://example.com/file.zip` downloads into the Downloads folder. `get`
+alone opens the list, where `Ctrl+V` adds a copied address. A SHA-256 after the
+address is compared with the finished file.
+
+- **Several connections**: it starts with 6 and adds more, up to 32, as long as
+  that makes the download clearly faster. If it does not, or if the server refuses,
+  it goes back. The settings also offer a fixed 6, 16 or 32. All downloads
+  together have 32 connections, shared fairly.
+  A connection that has finished takes over half of the longest rest of another
+  one, or all of it when that one has stalled.
+- **Continuing**: every 2 seconds it is recorded what is safely on the disk.
+  After a pause, a lost connection or a restart, the download goes on from there,
+  if the size and the `ETag` or date on the server are still the same. Otherwise
+  it starts again. After a restart, downloads wait in the list until you continue them.
+- **Polite**: it waits longer after each failure, for as long as the server asks,
+  and with fewer connections if the server refuses some.
+- **Safe**: the file is called `.part` until it is complete, never replaces
+  another one, and is marked as coming from the internet, so that Windows checks
+  programs before they start.
+
+Servers without ranges send the file over one connection, which cannot be
+continued. Pages that need a login in the browser do not work. The code is in
+[`download`](crates/core-engine/src/download/mod.rs), one file for each layer.
 
 ### Settings
 
 The settings page (`Ctrl+,`, or the menu of the tray icon) covers the language,
-theme, colors, shortcut, start with Windows, taskbar button, preview, histories
-and the indexed folders. Changes apply at once. Language and theme follow Windows
+theme, colors, shortcut, start with Windows, taskbar button, preview, connections for
+downloads, histories and the indexed folders. The version is at the bottom. Changes apply at once. Language and theme follow Windows
 until you choose one.
 
 Everything is kept in `%APPDATA%\apex-launch\config.toml`, which has comments and
@@ -300,7 +329,7 @@ that password managers mark as private is not recorded, but not every program
 marks its secrets. Turn the history off with `enabled = false` under
 `[clipboard]`.
 
-Searches that led to something are kept in the same place, the last 50. Passwords,
+Searches that led to something are kept in the same place, the last 50. Passwords, download addresses,
 notes and QR texts typed for the tools are not among them. `> Clear search history`
 deletes them, and `search_history = false` stops recording.
 

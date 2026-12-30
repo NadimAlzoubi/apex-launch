@@ -20,6 +20,7 @@ pub struct Config {
     pub language: Language,
     pub preview: bool,
     pub speed_bar: bool,
+    pub download_connections: Connections,
     pub search_history: bool,
     pub appearance: Appearance,
     pub index: IndexConfig,
@@ -44,6 +45,31 @@ pub enum Language {
     System,
     En,
     Ar,
+}
+
+/// For one download.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Connections {
+    /// As many as make it faster.
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "6")]
+    Six,
+    #[serde(rename = "16")]
+    Sixteen,
+    #[serde(rename = "32")]
+    ThirtyTwo,
+}
+
+impl Connections {
+    pub fn fixed(self) -> Option<usize> {
+        match self {
+            Self::Auto => None,
+            Self::Six => Some(6),
+            Self::Sixteen => Some(16),
+            Self::ThirtyTwo => Some(32),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +122,7 @@ impl Default for Config {
             language: Language::System,
             preview: true,
             speed_bar: true,
+            download_connections: Connections::Auto,
             search_history: true,
             appearance: Appearance::default(),
             index: IndexConfig::default(),

@@ -18,6 +18,7 @@ all-tools = [
     "tool-bench",
     "tool-devices",
     "tool-disk",
+    "tool-download",
     "tool-dupes",
     "tool-img2pdf",
     "tool-lock",
@@ -31,6 +32,13 @@ all-tools = [
 tool-bench = []
 tool-devices = ["windows-sys/Win32_Devices_DeviceAndDriverInstallation", "windows-sys/Win32_Devices_Properties"]
 tool-disk = []
+tool-download = [
+    "dep:windows",
+    "dep:windows-future",
+    "windows/Web_Http",
+    "windows/Web_Http_Filters",
+    "windows/Web_Http_Headers",
+]
 tool-dupes = []
 tool-img2pdf = ["dep:image", "dep:pdf-writer"]
 tool-lock = ["windows-sys/Win32_System_RestartManager"]
@@ -70,6 +78,7 @@ toml = "1.2.3"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", optional = true, features = ["Data_Pdf", "Foundation", "Storage_Streams", "UI", "Win32_System_Com"] }
+windows-future = { version = "0.3", optional = true }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

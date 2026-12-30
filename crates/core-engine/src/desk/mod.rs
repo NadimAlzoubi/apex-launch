@@ -311,6 +311,46 @@ pub fn free_name(folder: &Path, stem: &str, extension: &str) -> PathBuf {
         .expect("endless")
 }
 
+/// A name from elsewhere as a name that Windows can use, without any folder.
+#[cfg(any(feature = "tool-phone", feature = "tool-download"))]
+pub fn safe_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let clean: String = last
+        .chars()
+        // Marks that turn text around can make `exe` look like `pdf`.
+        .filter(|c| !matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
+        .map(|c| if c.is_control() || r#"<>:"|?*"#.contains(c) { '_' } else { c })
+        .collect();
+    let clean = clean.trim_matches([' ', '.']);
+    let (stem, extension) = clean.rsplit_once('.').unwrap_or((clean, ""));
+    let stem: String = stem.chars().take(120).collect();
+    let extension: String = extension.chars().take(20).collect();
+    let name = if extension.is_empty() { stem.clone() } else { format!("{stem}.{extension}") };
+    let device = name.split('.').next().unwrap_or_default().trim().to_lowercase();
+    let is_device = matches!(&*device, "con" | "prn" | "aux" | "nul")
+        || (device.len() == 4 && (device.starts_with("com") || device.starts_with("lpt")));
+    match () {
+        () if name.is_empty() => "file".into(),
+        () if is_device => format!("_{name}"),
+        () => name,
+    }
+}
+
+/// A free place for a file with this full name.
+#[cfg(any(feature = "tool-phone", feature = "tool-download"))]
+pub fn free_place(folder: &Path, name: &str) -> PathBuf {
+    let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
+    free_name(folder, stem, extension)
+}
+
+/// As browsers do for downloads: Windows then warns before starting programs.
+#[cfg(any(feature = "tool-phone", feature = "tool-download"))]
+pub fn mark_as_foreign(path: &Path) {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    let _ = std::fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n");
+}
+
 /// Write a file that must not exist yet, or leave nothing behind.
 pub fn write_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;

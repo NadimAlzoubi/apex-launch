@@ -1,4 +1,4 @@
-//! `pdf`, `rename`, `phone`, `remote` and `speed`: the ways to the pages of their own.
+//! `pdf`, `get`, `rename`, `phone`, `remote` and `speed`: the ways to the pages of their own.
 
 use std::path::PathBuf;
 
@@ -21,6 +21,37 @@ pub fn pdf(ask: &Ask) -> Output {
     // `pdf invoice` looks for a file, so the files come first.
     let rows: Vec<Row> = rows.collect();
     Output { hint: rows.is_empty(), ..Output::rows(rows) }
+}
+
+#[cfg(feature = "tool-download")]
+pub fn get(ask: &Ask) -> Output {
+    use crate::download::{host_of, parse_sha256, web_address};
+    let mut words = ask.query.split_whitespace();
+    let Some(typed) = words.next() else {
+        return Output::one(
+            Row::new("Downloads", "Type an address after get, or paste one on the page")
+                .enter("Open", Effect::Download(None)),
+        );
+    };
+    // `example.com/a.zip` is clear enough.
+    let is_short = !typed.contains("://") && typed.split('/').next().is_some_and(|h| h.contains('.'));
+    let url = if is_short { format!("https://{typed}") } else { typed.to_owned() };
+    let Some(url) = web_address(&url) else {
+        // Perhaps somebody searches for files with this word.
+        return Output::hint("This is not a web address", "get https://example.com/file.zip");
+    };
+    let sha256 = match words.next() {
+        None => None,
+        Some(word) => match parse_sha256(word) {
+            Some(digest) => Some(digest),
+            None => return Output::problem("A SHA-256 has 64 digits from 0 to 9 and a to f", word),
+        },
+    };
+    let detail = if sha256.is_some() { "The SHA-256 is checked at the end" } else { "" };
+    Output::one(
+        Row::new(format!("Download from {}", host_of(&url)), detail)
+            .enter("Download", Effect::Download(Some((url, sha256)))),
+    )
 }
 
 pub fn rename(ask: &Ask) -> Output {
@@ -78,6 +109,27 @@ mod tests {
             assert_eq!(output.rows[0].effect, Effect::Work(Job::Pdf(op), vec![]), "{query}");
         }
         assert!(run_once(&mut pdf, "invoice 2026", false).rows.is_empty());
+    }
+
+    #[cfg(feature = "tool-download")]
+    #[test]
+    fn addresses_to_download() {
+        let effect = |query: &str| run_once(&mut get, query, false).rows.remove(0).effect;
+        let hash = "0".repeat(63) + "a";
+        let mut digest = [0; 32];
+        digest[31] = 10;
+        assert_eq!(effect(""), Effect::Download(None));
+        assert_eq!(
+            effect("a.example/b.zip"),
+            Effect::Download(Some(("https://a.example/b.zip".into(), None)))
+        );
+        assert_eq!(
+            effect(&format!("http://a.example/b {hash}")),
+            Effect::Download(Some(("http://a.example/b".into(), Some(digest))))
+        );
+        for bad in ["hello", "ftp://a.example/b", "https://a.example/b 123"] {
+            assert_eq!(effect(bad), Effect::Nothing, "{bad}");
+        }
     }
 
     #[test]

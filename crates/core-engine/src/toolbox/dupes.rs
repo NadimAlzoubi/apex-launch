@@ -6,10 +6,6 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use rayon::prelude::*;
-use windows_sys::Win32::Security::Cryptography::{
-    BCRYPT_HASH_HANDLE, BCRYPT_SHA256_ALG_HANDLE, BCryptCreateHash, BCryptDestroyHash, BCryptFinishHash,
-    BCryptHashData,
-};
 use windows_sys::Win32::UI::Shell::{
     FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING,
     SHFILEOPSTRUCTW, SHFileOperationW,
@@ -17,45 +13,13 @@ use windows_sys::Win32::UI::Shell::{
 
 use super::task::Outcome;
 use super::{Ask, Done, Effect, Failure, Output, Row, Task, Tone, walk};
+use crate::hash::{Digest, Sha256};
 use crate::os;
 
 const GROUPS: usize = 60;
 const BLOCK: usize = 256 * 1024;
 /// Enough to tell most different files apart without reading them whole.
 const START: u64 = 16 * 1024;
-
-type Digest = [u8; 32];
-
-struct Sha256(BCRYPT_HASH_HANDLE);
-
-impl Sha256 {
-    fn new() -> Option<Self> {
-        let mut hash = std::ptr::null_mut();
-        let none = std::ptr::null_mut();
-        // SAFETY: the algorithm is a predefined constant; Windows allocates.
-        let status =
-            unsafe { BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &mut hash, none, 0, std::ptr::null(), 0, 0) };
-        (status == 0).then_some(Self(hash))
-    }
-
-    fn add(&mut self, data: &[u8]) -> bool {
-        // SAFETY: the length describes `data`.
-        unsafe { BCryptHashData(self.0, data.as_ptr(), data.len() as u32, 0) == 0 }
-    }
-
-    fn finish(self) -> Option<Digest> {
-        let mut digest = Digest::default();
-        // SAFETY: SHA-256 has 32 bytes.
-        (unsafe { BCryptFinishHash(self.0, digest.as_mut_ptr(), 32, 0) } == 0).then_some(digest)
-    }
-}
-
-impl Drop for Sha256 {
-    fn drop(&mut self) {
-        // SAFETY: owned and valid by construction.
-        unsafe { BCryptDestroyHash(self.0) };
-    }
-}
 
 /// Hash the first `limit` bytes. `None` if unreadable or cancelled.
 fn digest(path: &Path, limit: u64, cancelled: &(dyn Fn() -> bool + Sync)) -> Option<Digest> {

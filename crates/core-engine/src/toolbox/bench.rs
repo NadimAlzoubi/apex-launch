@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_NO_BUFFERING, FILE_FLAG_WRITE_THROUGH, GetDiskFreeSpaceExW,
+    FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_NO_BUFFERING, FILE_FLAG_WRITE_THROUGH,
 };
 
 use super::{Ask, Effect, Output, Row, Tone};
@@ -21,14 +21,6 @@ const LIMIT: Duration = Duration::from_secs(8);
 #[repr(align(4096))]
 #[derive(Clone, Copy)]
 struct Page([u8; 4096]);
-
-fn free_bytes(path: &Path) -> u64 {
-    let path = os::wide(&path.to_string_lossy());
-    let mut free = 0;
-    // SAFETY: the path is NUL-terminated.
-    unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
-    free
-}
 
 /// Bytes per second for writing and reading. The test file deletes itself when
 /// it is closed, even if the program is stopped.
@@ -90,7 +82,7 @@ pub fn bench(ask: &Ask) -> Output {
     let system = std::env::var("SystemDrive").unwrap_or_default();
     let folder =
         if shown.trim_end_matches('\\').eq_ignore_ascii_case(&system) { std::env::temp_dir() } else { root };
-    if free_bytes(&folder) < SIZE * 2 {
+    if os::free_bytes(&folder) < SIZE * 2 {
         return Output::problem(
             format!("Not enough free space on {shown}"),
             format!("Needs {}", os::size(SIZE * 2)),

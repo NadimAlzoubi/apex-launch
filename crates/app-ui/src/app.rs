@@ -67,7 +67,14 @@ pub struct Confirm {
 enum Pending {
     Action(Action),
     Task(Task),
-    Command { file: String, arguments: String, mode: Mode },
+    #[cfg(feature = "tool-download")]
+    /// Give up the download with this number.
+    Download(u64),
+    Command {
+        file: String,
+        arguments: String,
+        mode: Mode,
+    },
 }
 
 /// The tool that the input calls.
@@ -127,6 +134,11 @@ pub struct Launcher {
     /// The page for exchanging things with a phone, in front of the other one.
     #[cfg(feature = "tool-phone")]
     pub(crate) phone: Option<crate::phone::Link>,
+    #[cfg(feature = "tool-download")]
+    pub(crate) downloads: Option<core_engine::download::Engine>,
+    /// In front of the pages for files and phones.
+    #[cfg(feature = "tool-download")]
+    pub(crate) downloads_page: Option<crate::downloads::DownloadsPage>,
     #[cfg(feature = "tool-net-live")]
     pub(crate) meter: core_engine::speed::Meter,
     /// In front of every other page.
@@ -272,6 +284,10 @@ impl Launcher {
             desk: None,
             #[cfg(feature = "tool-phone")]
             phone: None,
+            #[cfg(feature = "tool-download")]
+            downloads: None,
+            #[cfg(feature = "tool-download")]
+            downloads_page: None,
             #[cfg(feature = "tool-net-live")]
             meter: core_engine::speed::Meter::new({
                 let wake = ctx.clone();
@@ -665,6 +681,8 @@ impl Launcher {
                 Event::SealReady(id, picture) => self.seal_ready(ctx, id, picture),
                 #[cfg(feature = "tool-phone")]
                 Event::PhoneNews => self.phone_news(ctx),
+                #[cfg(feature = "tool-download")]
+                Event::DownloadNews(id, event) => self.download_news(id, &event),
                 Event::Quit => self.perform(ctx, Action::Quit),
                 Event::HotkeyUnavailable if self.previous_hotkey.is_some() => {
                     let old = self.previous_hotkey.take().unwrap_or_default();
@@ -719,6 +737,10 @@ impl Launcher {
     fn stays_open(&self) -> bool {
         #[cfg(feature = "tool-net-live")]
         if self.page() == Page::Speed {
+            #[cfg(feature = "tool-download")]
+            if self.downloads_page.is_some() {
+                return true;
+            }
             #[cfg(feature = "tool-phone")]
             if self.phone.is_some() {
                 return true;
@@ -753,13 +775,14 @@ impl Launcher {
     /// Keep a search that led to something, for Ctrl+H.
     fn remember_search(&self, item: &Item) {
         let text = self.edit.text().trim();
-        // Notes and texts for a QR code are contents, not searches, whichever
+        // Notes, addresses and texts for a QR code are contents, not searches, whichever
         // row was chosen in the end.
-        let is_private = self.tool.as_ref().is_some_and(|t| matches!(t.spec.name, "pw" | "note" | "qr"))
-            || matches!(
-                item,
-                Item::Clip(_) | Item::Snippet(_) | Item::SaveSnippet { .. } | Item::Hint { .. }
-            );
+        let is_private =
+            self.tool.as_ref().is_some_and(|t| matches!(t.spec.name, "pw" | "note" | "qr" | "get"))
+                || matches!(
+                    item,
+                    Item::Clip(_) | Item::Snippet(_) | Item::SaveSnippet { .. } | Item::Hint { .. }
+                );
         let is_search = !text.starts_with(';') && text.chars().count() > 1;
         if self.config.search_history
             && is_search
@@ -1062,6 +1085,8 @@ impl Launcher {
             Effect::Phone(files) => self.open_phone(ctx, files),
             #[cfg(feature = "tool-phone")]
             Effect::Remote => self.open_remote(ctx),
+            #[cfg(feature = "tool-download")]
+            Effect::Download(wanted) => self.open_downloads(ctx, wanted),
             #[cfg(feature = "tool-net-live")]
             Effect::Speed => self.open_speed(),
             Effect::UndoRename => self.undo_rename(ctx),
@@ -1093,6 +1118,11 @@ impl Launcher {
             wake.request_repaint();
             Ok(())
         });
+    }
+
+    #[cfg(feature = "tool-download")]
+    pub(crate) fn ask_to_cancel(&mut self, id: u64, question: Question) {
+        self.confirm = Some(Confirm { question, accept: false, pending: Pending::Download(id) });
     }
 
     /// Say it here, or beside the clock while the window is hidden.
@@ -1150,6 +1180,8 @@ impl Launcher {
         match self.confirm.take().map(|c| c.pending) {
             Some(Pending::Action(action)) => self.perform(ctx, action),
             Some(Pending::Task(task)) => self.start_task(ctx, task),
+            #[cfg(feature = "tool-download")]
+            Some(Pending::Download(id)) => self.cancel_download(id),
             Some(Pending::Command { file, arguments, mode }) => {
                 self.run_command(ctx, &file, &arguments, mode)
             }
@@ -1314,6 +1346,10 @@ impl Launcher {
                 if self.visible {
                     self.save_placement();
                 }
+                #[cfg(feature = "tool-download")]
+                if let Some(downloads) = &self.downloads {
+                    downloads.close(Duration::from_secs(5));
+                }
                 self.quitting = true;
                 self.visible = false;
                 self.host.close();
@@ -1356,6 +1392,10 @@ impl Launcher {
         }
         if config.taskbar_button != self.config.taskbar_button {
             self.host.set_taskbar_button(config.taskbar_button);
+        }
+        #[cfg(feature = "tool-download")]
+        if let Some(downloads) = &self.downloads {
+            downloads.set_connections(config.download_connections.fixed());
         }
         i18n::set_language(config.language);
         let results_changed = config.max_results != self.config.max_results;
@@ -1694,6 +1734,13 @@ impl eframe::App for Launcher {
         }
         self.handle_input(&ctx);
         if self.visible {
+            // Keys are handled above. With a focus of its own, egui would press
+            // whatever button Tab has led to when Enter answers a question.
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
             self.draw(ui);
         }
     }

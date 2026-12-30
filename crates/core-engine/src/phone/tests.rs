@@ -1,8 +1,9 @@
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 
-use super::serve::{part_of, safe_name};
+use super::serve::part_of;
 use super::*;
+use crate::desk::safe_name;
 
 fn start(folder: &std::path::Path) -> Phone {
     Phone::start(Ipv4Addr::LOCALHOST, folder.join("in"), false, || {}).unwrap()

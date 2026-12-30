@@ -9,8 +9,12 @@ pub mod browse;
 pub mod config;
 pub mod convert;
 pub mod desk;
+#[cfg(feature = "tool-download")]
+pub mod download;
 pub mod filters;
 pub mod folder;
+#[cfg(any(feature = "tool-dupes", feature = "tool-download"))]
+mod hash;
 pub mod index;
 pub mod keyboard;
 pub mod math;

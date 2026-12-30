@@ -372,6 +372,48 @@ pub fn quote(argument: &str) -> String {
     out
 }
 
+/// Room for more files where this folder is.
+#[cfg(any(feature = "tool-bench", feature = "tool-download"))]
+pub fn free_bytes(path: &std::path::Path) -> u64 {
+    let path = wide(&path.to_string_lossy());
+    let mut free = 0;
+    // SAFETY: the path is NUL-terminated.
+    unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+            path.as_ptr(),
+            &mut free,
+            null_mut(),
+            null_mut(),
+        )
+    };
+    free
+}
+
+/// Let a file have holes. Without this, Windows writes zeros over everything
+/// before a block that is written far into a new file, which can take minutes.
+/// Drives that cannot do it (FAT) only lose that advantage.
+#[cfg(feature = "tool-download")]
+pub fn allow_holes(file: &std::fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
+    let mut returned = 0;
+    // SAFETY: the handle is open for as long as `file` is borrowed. This code
+    // takes no input and gives no output, so null buffers of size 0 are right.
+    unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            FSCTL_SET_SPARSE,
+            null(),
+            0,
+            null_mut(),
+            0,
+            &mut returned,
+            null_mut(),
+        ) != 0
+    }
+}
+
 /// 1536 -> "1.5 KB"
 pub fn size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];

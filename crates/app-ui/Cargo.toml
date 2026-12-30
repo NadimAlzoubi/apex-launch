@@ -19,10 +19,11 @@ workspace = true
 [features]
 default = ["all-tools"]
 # This program has pages of its own for these.
-all-tools = ["core-engine/all-tools", "tool-net-live", "tool-pdf", "tool-phone"]
+all-tools = ["core-engine/all-tools", "tool-download", "tool-net-live", "tool-pdf", "tool-phone"]
 tool-bench = ["core-engine/tool-bench"]
 tool-devices = ["core-engine/tool-devices"]
 tool-disk = ["core-engine/tool-disk"]
+tool-download = ["core-engine/tool-download"]
 tool-dupes = ["core-engine/tool-dupes"]
 tool-img2pdf = ["core-engine/tool-img2pdf"]
 tool-lock = ["core-engine/tool-lock"]

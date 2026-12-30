@@ -18,6 +18,7 @@ use crate::view::{as_shown, draw_scrollbar, grouped, wheel_over};
 
 const LINE: f32 = 18.5;
 const SETTING_ROW: f32 = 40.0;
+const VERSION_ROW: f32 = 26.0;
 
 impl Launcher {
     /// The list, and the preview beside it when there is something to show.
@@ -203,12 +204,14 @@ impl Launcher {
         let entries = settings::entries(&self.config);
         let Some(page) = &mut self.settings else { return };
         page.selected = page.selected.min(entries.len() - 1);
-        let content = entries.len() as f32 * SETTING_ROW + 16.0;
+        let content = entries.len() as f32 * SETTING_ROW + 16.0 + VERSION_ROW;
         page.scroll -= wheel_over(ui, ink.rect(rect));
         if page.followed != Some(page.selected) {
             page.followed = Some(page.selected);
             let top = page.selected as f32 * SETTING_ROW;
-            page.scroll = page.scroll.max(top + SETTING_ROW + 16.0 - rect.height()).min(top);
+            // The version below the last one comes into view with it.
+            let below = if page.selected + 1 == entries.len() { VERSION_ROW } else { 0.0 };
+            page.scroll = page.scroll.max(top + SETTING_ROW + 16.0 + below - rect.height()).min(top);
         }
         page.scroll = page.scroll.clamp(0.0, (content - rect.height()).max(0.0));
         let (scroll, captures) = (page.scroll, page.captures);
@@ -328,6 +331,10 @@ impl Launcher {
             let style = Style::new(14.0, if is_folder { self.theme.muted } else { self.theme.text });
             self.text.write(&ink, at, Side::Start, &label, style, right - at.x - 14.0, None);
         }
+        let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
+        let y = rect.top() + content - scroll - 8.0 - VERSION_ROW / 2.0;
+        let style = Style::new(11.0, self.theme.faint);
+        self.text.write(&ink, pos2(rect.center().x, y), Side::Middle, &tr(version), style, 200.0, None);
         draw_scrollbar(frame, rect, scroll, content, self.theme.key_border);
         if let Some(page) = &mut self.settings
             && page.selected != selected

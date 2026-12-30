@@ -4,6 +4,8 @@
 mod app;
 mod desk;
 mod desk_view;
+#[cfg(feature = "tool-download")]
+mod downloads;
 mod edit;
 mod folder;
 mod i18n;

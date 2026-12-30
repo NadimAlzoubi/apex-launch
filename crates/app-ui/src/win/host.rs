@@ -68,6 +68,9 @@ pub enum Event {
     /// Something arrived from the phone, or it came or went.
     #[cfg(feature = "tool-phone")]
     PhoneNews,
+    /// A download with this number has changed.
+    #[cfg(feature = "tool-download")]
+    DownloadNews(u64, core_engine::download::Event),
     Preferences,
 }
 
