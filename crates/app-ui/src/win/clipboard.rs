@@ -82,6 +82,23 @@ pub fn text(owner: WindowId) -> Option<String> {
     data(&open, CF_UNICODETEXT, 8 << 20).map(|b| decode_text(&b))
 }
 
+/// Files that were copied in Explorer.
+pub fn files(owner: WindowId) -> Vec<std::path::PathBuf> {
+    let list = Open::new(owner).and_then(|open| data(&open, CF_HDROP, 8 << 20));
+    list.map(|l| decode_files(&l)).unwrap_or_default()
+}
+
+fn decode_files(list: &[u8]) -> Vec<std::path::PathBuf> {
+    let number = |at: usize| list.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    // Names of one byte per letter come only from very old programs.
+    let (Some(start), Some(1)) = (number(0), number(16)) else { return Vec::new() };
+    let Some(names) = list.get(start as usize..) else { return Vec::new() };
+    let units: Vec<u16> = names.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+    use std::os::windows::ffi::OsStringExt;
+    let names = units.split(|u| *u == 0).take_while(|n| !n.is_empty());
+    names.map(|n| std::ffi::OsString::from_wide(n).into()).collect()
+}
+
 /// Text for the history, honouring the formats that password managers and
 /// Windows itself use to say "do not record this".
 pub fn recordable_text(owner: WindowId, max_bytes: usize) -> Option<String> {
@@ -154,12 +171,16 @@ fn encode_text(text: &str) -> Vec<u8> {
 
 /// Put a file on the clipboard, as Ctrl+C in Explorer does.
 pub fn set_file(owner: WindowId, path: &str) -> bool {
+    put(owner, &[(CF_HDROP, encode_file(path))])
+}
+
+fn encode_file(path: &str) -> Vec<u8> {
     // DROPFILES: offset of the names, a point, "not client area", "UTF-16".
     let header = [20u32, 0, 0, 0, 1];
     let mut data: Vec<u8> = header.into_iter().flat_map(u32::to_le_bytes).collect();
     data.extend(bytes(&wide(path)));
     data.extend([0, 0]); // the list ends with an empty name
-    put(owner, &[(CF_HDROP, data)])
+    data
 }
 
 fn bytes(units: &[u16]) -> Vec<u8> {
@@ -220,6 +241,13 @@ pub fn paste_into(target: WindowId) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_lists() {
+        let path = r"D:\ملف 1.pdf";
+        assert_eq!(decode_files(&encode_file(path)), [std::path::PathBuf::from(path)]);
+        assert!(decode_files(&[1, 2, 3]).is_empty());
+    }
 
     #[test]
     fn bitmaps_have_the_size_they_claim() {

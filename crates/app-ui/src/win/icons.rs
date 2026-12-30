@@ -176,6 +176,12 @@ fn image(item: &str, side: i32, flags: SIIGBF) -> Option<ColorImage> {
     Some(ColorImage::from_rgba_premultiplied([width as usize, height as usize], &pixels))
 }
 
+/// Pixels as egui takes them.
+#[cfg(feature = "tool-pdf")]
+pub fn picture((width, height): (u32, u32), pixels: &[u8]) -> ColorImage {
+    ColorImage::from_rgba_unmultiplied([width as usize, height as usize], pixels)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

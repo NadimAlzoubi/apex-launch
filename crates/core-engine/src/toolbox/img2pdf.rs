@@ -8,28 +8,23 @@ use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref};
 use super::task::Outcome;
 use super::{Ask, Done, Effect, Failure, Output, Row, Task, Tone};
 use crate::browse;
+use crate::desk::{free_name, natural, write_new};
 
 const TYPES: [&str; 4] = ["jpg", "jpeg", "png", "bmp"];
 /// A4 in points, and about 1 cm of margin, which printers cannot reach.
 const A4: (f32, f32) = (595.28, 841.89);
 const MARGIN: f32 = 28.0;
 
-fn is_image(path: &Path) -> bool {
-    path.extension().is_some_and(|e| TYPES.iter().any(|t| e.eq_ignore_ascii_case(t)))
+/// The size of the pages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Paper {
+    A4,
+    /// Without margins, at 96 pixels per inch but never larger than A4.
+    AsPicture,
 }
 
-/// Compares numbers inside names by value: `scan2` before `scan10`.
-fn natural(name: &str) -> Vec<(u64, String)> {
-    let mut key = Vec::new();
-    let mut rest = name;
-    while !rest.is_empty() {
-        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-        let (number, tail) = rest.split_at(digits);
-        let end = tail.find(|c: char| c.is_ascii_digit()).unwrap_or(tail.len());
-        key.push((number.parse().unwrap_or(0), tail[..end].to_lowercase()));
-        rest = &tail[end..];
-    }
-    key
+pub fn is_image(path: &Path) -> bool {
+    path.extension().is_some_and(|e| TYPES.iter().any(|t| e.eq_ignore_ascii_case(t)))
 }
 
 /// Paths separated by spaces, in quotes when they contain some.
@@ -48,10 +43,10 @@ fn split_paths(text: &str) -> Vec<String> {
     found
 }
 
-struct Jpeg {
+pub struct Jpeg {
     width: u16,
     height: u16,
-    components: u8,
+    pub components: u8,
     /// EXIF orientation, 1 to 8.
     orientation: u8,
     /// Adobe programs store CMYK inverted.
@@ -59,7 +54,7 @@ struct Jpeg {
 }
 
 /// Read the headers only; the image data goes into the PDF as it is.
-fn jpeg(data: &[u8]) -> Option<Jpeg> {
+pub fn jpeg(data: &[u8]) -> Option<Jpeg> {
     if data.get(..2)? != [0xFF, 0xD8] {
         return None;
     }
@@ -170,7 +165,7 @@ fn placement(orientation: u8, x: f32, y: f32, w: f32, h: f32) -> [f32; 6] {
 }
 
 /// The PDF and the images that could not be read.
-fn build(images: &[PathBuf]) -> (Vec<u8>, Vec<PathBuf>) {
+fn build(images: &[PathBuf], paper: Paper) -> (Vec<u8>, Vec<PathBuf>) {
     let mut pdf = Pdf::new();
     let mut next = 1;
     let mut id = || {
@@ -188,9 +183,14 @@ fn build(images: &[PathBuf]) -> (Vec<u8>, Vec<PathBuf>) {
         let turned = image.orientation >= 5;
         let (width, height) = if turned { (image.height, image.width) } else { (image.width, image.height) };
         let (width, height) = (width as f32, height as f32);
-        let (paper_w, paper_h) = if width > height { (A4.1, A4.0) } else { A4 };
-        let scale = ((paper_w - 2.0 * MARGIN) / width).min((paper_h - 2.0 * MARGIN) / height);
+        let (a4_w, a4_h) = if width > height { (A4.1, A4.0) } else { A4 };
+        let margin = if paper == Paper::A4 { MARGIN } else { 0.0 };
+        let mut scale = ((a4_w - 2.0 * margin) / width).min((a4_h - 2.0 * margin) / height);
+        if paper == Paper::AsPicture {
+            scale = scale.min(72.0 / 96.0);
+        }
         let (w, h) = (width * scale, height * scale);
+        let (paper_w, paper_h) = if paper == Paper::A4 { (a4_w, a4_h) } else { (w, h) };
 
         let (page_id, image_id, content_id) = (id(), id(), id());
         let mut page = pdf.page(page_id);
@@ -219,26 +219,13 @@ fn build(images: &[PathBuf]) -> (Vec<u8>, Vec<PathBuf>) {
     (pdf.finish(), failed)
 }
 
-/// A name that does not exist yet: `Scans.pdf`, `Scans (2).pdf`, …
-fn free_name(folder: &Path, stem: &str) -> PathBuf {
-    let numbered = (2..).map(|n| folder.join(format!("{stem} ({n}).pdf")));
-    std::iter::once(folder.join(format!("{stem}.pdf")))
-        .chain(numbered)
-        .find(|p| !p.exists())
-        .expect("endless")
-}
-
-pub fn create(images: &[PathBuf], output: &Path) -> Outcome {
-    let (data, failed) = build(images);
+pub fn create(images: &[PathBuf], output: &Path, paper: Paper) -> Outcome {
+    let (data, failed) = build(images, paper);
     if failed.len() == images.len() {
         return Err(Failure::new("None of the images could be read"));
     }
     // Never replaces a file, even one that appeared just now.
-    let write = || -> std::io::Result<()> {
-        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(output)?;
-        std::io::Write::write_all(&mut file, &data)
-    };
-    write().map_err(|e| Failure::io("The PDF was not saved", &e))?;
+    write_new(output, &data).map_err(|e| Failure::io("The PDF was not saved", &e))?;
     let name = output.file_name().unwrap_or_default().to_string_lossy();
     let pages = images.len() - failed.len();
     let mut message = format!("Saved {name}, {pages} pages");
@@ -294,7 +281,7 @@ pub fn img2pdf(ask: &Ask) -> Output {
             Row::new("No images found", "JPG, PNG and BMP are supported").tone(Tone::Warning),
         );
     }
-    let output = free_name(&folder, &stem);
+    let output = free_name(&folder, &stem, "pdf");
     let count = images.len();
     let name = output.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let mut rows = vec![

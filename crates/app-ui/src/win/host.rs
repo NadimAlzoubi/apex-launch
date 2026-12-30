@@ -57,6 +57,17 @@ pub enum Event {
     HotkeyUnavailable,
     /// The dialog has closed.
     FolderPicked(Option<String>),
+    FilesPicked(crate::desk::Purpose, Vec<std::path::PathBuf>),
+    /// The job with this number has ended.
+    WorkDone(u64, Result<core_engine::desk::Finished, String>),
+    /// Files have their old names back, or not.
+    Undone(Result<core_engine::desk::Finished, String>),
+    /// The picture of a signature, as it will look.
+    #[cfg(feature = "tool-pdf")]
+    SealReady(u64, Result<eframe::egui::ColorImage, String>),
+    /// Something arrived from the phone, or it came or went.
+    #[cfg(feature = "tool-phone")]
+    PhoneNews,
     Preferences,
 }
 

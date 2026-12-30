@@ -96,6 +96,21 @@ pub fn system_program(name: &str) -> String {
     windows_folder().join("System32").join(name).to_string_lossy().into_owned()
 }
 
+/// Fill with random bytes that nobody can guess.
+pub fn random(bytes: &mut [u8]) -> Result<(), String> {
+    use windows_sys::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
+    // SAFETY: writes as many bytes as the slice has.
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            bytes.as_mut_ptr(),
+            bytes.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status == 0 { Ok(()) } else { Err("Windows has no random numbers".into()) }
+}
+
 /// Local wall-clock time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Moment {

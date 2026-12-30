@@ -1,17 +1,18 @@
 # apex-launch
 
-An offline launcher, instant file search and support toolbox for Windows, in one
-`.exe`.
-Press **Alt+Space** or click the magnifier on the taskbar, type, press **Enter**.
+An offline launcher, instant file search and toolbox for Windows, in one `.exe`:
+PDF tools, bulk renaming, and files, scans and text between phone and PC.
+Press **Alt+Space** or click the golden peak on the taskbar, type, press **Enter**.
 
 It needs no internet: no telemetry, no web results, no updates, no WebView2, no
 runtime to install. Only the network tools you start (`ping`, `scan`, `smb`,
-`ssh`) and network folders you search contact other computers. It is written in Rust with a native UI
+`ssh`), the phone page while it is open, and network folders you search contact
+other computers. It is written in Rust with a native UI
 (egui) in English or Arabic, light or dark, and bundles its fonts.
 
 ![Searching for cmd finds Command Prompt and a file, with a preview of the file beside the results](docs/screenshot.png)
 
-<p dir="rtl" align="right">مشغّل برامج وبحث فوري عن الملفات في Windows، يعمل دون إنترنت، وواجهته بالعربية أو الإنجليزية. يدعم البحث بالأسماء العربية، والكتابة من اليمين إلى اليسار، وتصحيح النص المكتوب بلغة لوحة المفاتيح الخطأ.</p>
+<p dir="rtl" align="right">مشغّل برامج وبحث فوري عن الملفات في Windows، يعمل دون إنترنت، وواجهته بالعربية أو الإنجليزية. يدعم البحث بالأسماء العربية، والكتابة من اليمين إلى اليسار، وتصحيح النص المكتوب بلغة لوحة المفاتيح الخطأ. وفيه أدوات PDF كاملة، وإعادة تسمية جماعية، وتبادل الملفات والنصوص مع الهاتف برمز QR، واستخدام الهاتف ماسحًا ضوئيًا.</p>
 
 **[Download the installer](https://github.com/NadimAlzoubi/apex-launch/releases/latest)**
 for Windows 10 or 11 (64-bit). It is not code-signed, so Windows may warn before
@@ -54,7 +55,8 @@ it starts: choose *More info*, then *Run anyway*.
 | `Ctrl+E` | Show or hide the preview |
 | `Ctrl+T`, or the pin | Keep the window open and on top until you press it again |
 | `Ctrl+,`, or the gear | Settings |
-| `Esc`, or click elsewhere | Close |
+| `Ctrl+O`, `Ctrl+V` | On the pages for files and phones: add files, or paste copied ones |
+| `Esc`, or click elsewhere | Close. The pages for files and phones stay when you click elsewhere, so that you can drag files in |
 
 Drag the title bar to move the window and its edges to resize it; it opens there
 again next time. Closing or minimizing only hides it: the text, category, results
@@ -91,6 +93,47 @@ folder in the results.
 `*.log` and `"exact text"` work too. Inside the tab, `Ctrl+F` lists the filters,
 `Ctrl+L` changes the folder and `F5` reads it again.
 
+### PDF tools
+
+Type `pdf` for all of them, or `pdf merge`, `pdf sign` and so on. `Ctrl+K` on a
+PDF file in the results has them too. Drag files onto the page, paste them, or
+choose them.
+
+| | |
+| --- | --- |
+| Whole files | Merge, split, compress, repair |
+| Pages | Organize by their pictures (move, turn, remove), extract, remove, rotate, crop, number |
+| Convert | PDF to JPG or PNG, pictures to PDF, PDF to Word or text |
+| Sign and protect | Signature or stamp, watermark (also Arabic), add or remove a password |
+
+Everything happens on your PC. The result is always a new file next to the
+original, which is never changed. Passwords use AES-256. A signature is a picture
+on the page, not a digital certificate; a photo of it on white paper is enough.
+
+### Renaming many files
+
+`rename`, or `Ctrl+K` on a file or folder. The pattern can contain `{name}`, `{n}`,
+`{date}` and `{folder}`; words can be replaced as well. Old and new names are
+shown side by side before anything happens, no file is ever overwritten, and
+`rename` offers to undo the last batch, also after a restart.
+
+### Phone
+
+`phone` shows a QR code. Scan it with the camera of a phone on the same Wi-Fi,
+and a page opens there, without an app:
+
+- **Files** in both directions. What the phone sends arrives in
+  `Downloads\apex-launch`.
+- **Scan**: photograph pages; each is straightened and cleaned, and all of them
+  arrive as one PDF.
+- **Text** in both directions, such as a link or a number.
+
+The address contains a random secret, works only while that page is open in
+apex-launch, and ends after 15 minutes without a phone. The connection is **not
+encrypted**, so avoid it on public networks. If the page does not open, choose
+*The page does not open?* to allow it in the Windows firewall, and check that a
+VPN or a guest Wi-Fi does not separate the two devices.
+
 ### Tools
 
 Type the name, then what it should work on. Anything that ends a program,
@@ -99,6 +142,9 @@ shows its administrator prompt only for changes that need it.
 
 | Type | To get | Feature flag |
 | --- | --- | --- |
+| `pdf` | [PDF tools](#pdf-tools) | `tool-pdf` |
+| `rename` | [Rename many files](#renaming-many-files) | |
+| `phone` (`send`, `receive`) | [Exchange with a phone](#phone) | `tool-phone` |
 | `port 8080` | The program using a port. `Enter` copies its PID, `Tab` offers to end it | |
 | `ip` | Addresses, adapters, gateway, DNS. `Enter` copies | |
 | `net` (`speed`, `netstat`) | Live upload and download, busiest programs. Per-program numbers are estimates | `tool-net-live` |
@@ -126,7 +172,8 @@ shows its administrator prompt only for changes that need it.
 | `?` (`hotkey`, `cheet`) | All of this inside the app | |
 
 A tool is created when you type its name and stopped when the window closes;
-its last result stays in the list. Nothing runs or measures in the background.
+its last result stays in the list. Nothing measures in the background. Only a PDF
+or renaming job, and the phone page, continue while the window is hidden.
 
 ### Settings
 
@@ -192,7 +239,7 @@ cargo build --release -p app-ui --no-default-features --features tool-qr
 
 | Path | Contents |
 | --- | --- |
-| `crates/core-engine` | Index, ranking, routing, math, storage, configuration, tools (`toolbox`). No UI code |
+| `crates/core-engine` | Index, ranking, routing, math, storage, configuration, tools (`toolbox`), PDF and renaming (`desk`), phone server (`phone`). No UI code |
 | `crates/app-ui` | Window, tray, hotkey, clipboard, Windows integration |
 | `scripts` | Build, vendoring, signing, installation |
 | `installer` | Inno Setup script |
@@ -238,6 +285,8 @@ deletes them, and `search_history = false` stops recording.
   does not: Windows itself carries it out.
 - Searching inside files does not cover scanned pages, encrypted PDF files, old
   Office formats (`.doc`, `.xls`), or files that OneDrive keeps online only.
+- PDF to Word takes over the text, not the layout or pictures, and scanned pages
+  have no text to take. Word and Excel files cannot be turned into PDF.
 - The Arabic interface keeps the names of apps, Windows tools and typed commands
   as they are.
 - `scan` only finds devices on your own network segment.

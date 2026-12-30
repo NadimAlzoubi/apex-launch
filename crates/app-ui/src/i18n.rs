@@ -181,6 +181,34 @@ mod tests {
         }
     }
 
+    /// Titles, options, choices and hints of the page for work on files.
+    fn desk_texts() -> Vec<&'static str> {
+        use core_engine::desk::{Control, Form, Job};
+        let mut jobs = vec![Job::Rename];
+        #[cfg(feature = "tool-pdf")]
+        for op in core_engine::desk::pdf::Op::ALL {
+            jobs.push(Job::Pdf(op));
+        }
+        let mut texts = Vec::new();
+        for job in jobs {
+            texts.extend([job.title(), job.verb()]);
+            #[cfg(feature = "tool-pdf")]
+            if let Job::Pdf(op) = job {
+                texts.push(op.info().about);
+            }
+            for field in Form::new(job).fields {
+                texts.push(field.label);
+                match field.control {
+                    Control::Choice(names, _) => texts.extend(names),
+                    Control::Text(_, hint) => texts.push(hint),
+                    _ => {}
+                }
+            }
+        }
+        texts.retain(|t| t.chars().any(|c| c.is_ascii_lowercase()) && !t.starts_with('{'));
+        texts
+    }
+
     /// Whatever the program always offers has to be there.
     #[test]
     fn nothing_fixed_is_missing() {
@@ -190,6 +218,7 @@ mod tests {
             texts.extend(info.confirm);
         }
         texts.extend(core_engine::toolbox::SPECS.iter().map(|s| s.about));
+        texts.extend(desk_texts());
         let missing: Vec<_> = texts.into_iter().filter(|t| arabic(t).is_none()).collect();
         assert!(missing.is_empty(), "{missing:#?}");
         // The prefixes explain themselves with other examples, not other words.

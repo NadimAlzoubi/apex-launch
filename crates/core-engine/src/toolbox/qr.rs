@@ -7,7 +7,7 @@ use super::{Ask, Effect, Output, Picture, Row, Tone};
 /// White border the standard asks for, in modules.
 const BORDER: i32 = 4;
 
-fn encode(text: &str) -> Option<Picture> {
+pub(crate) fn encode(text: &str) -> Option<Picture> {
     let code = QrCode::encode_text(text, QrCodeEcc::Medium).ok()?;
     let range = -BORDER..code.size() + BORDER;
     let dark = range.clone().flat_map(|y| range.clone().map(move |x| (x, y)));

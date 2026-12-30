@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use core_engine::filters::Kind;
-use eframe::egui::{Color32, Rect, Sense, Ui, pos2, vec2};
+use eframe::egui::{Color32, Pos2, Rect, Sense, Ui, pos2, vec2};
 
 use crate::app::Launcher;
 use crate::i18n::tr;
@@ -13,7 +13,7 @@ use crate::preview::{Body, Subject};
 use crate::search::Item;
 use crate::settings::{self, ACCENTS, Change, Control};
 use crate::text::{Font, Style, is_rtl_char, sanitize};
-use crate::theme;
+use crate::theme::{self, Theme};
 use crate::view::{as_shown, draw_scrollbar, grouped, wheel_over};
 
 const LINE: f32 = 18.5;
@@ -293,17 +293,7 @@ impl Launcher {
                     }
                 }
                 Control::Switch(is_on) => {
-                    let track = Rect::from_min_size(pos2(right - 36.0, middle - 10.0), vec2(36.0, 20.0));
-                    let fill = if *is_on { self.theme.accent } else { self.theme.key_fill };
-                    let border = if *is_on { self.theme.accent } else { self.theme.muted };
-                    ink.frame(track, 10, fill, border);
-                    let x = if *is_on { track.right() - 10.0 } else { track.left() + 10.0 };
-                    let knob = match (*is_on, self.theme.is_dark) {
-                        (false, _) => self.theme.muted,
-                        (true, true) => Color32::from_rgb(20, 21, 26),
-                        (true, false) => Color32::WHITE,
-                    };
-                    ink.painter.circle_filled(ink.at(pos2(x, middle)), 6.0, knob);
+                    draw_switch(&ink, &self.theme, pos2(right, middle), *is_on);
                     right -= 36.0;
                 }
                 Control::Button(label) => {
@@ -351,4 +341,19 @@ impl Launcher {
             self.change_setting(ui.ctx(), field, change);
         }
     }
+}
+
+/// A switch whose end is at `end`; 36 points long.
+pub(crate) fn draw_switch(ink: &Ink, theme: &Theme, end: Pos2, is_on: bool) {
+    let track = Rect::from_min_size(pos2(end.x - 36.0, end.y - 10.0), vec2(36.0, 20.0));
+    let fill = if is_on { theme.accent } else { theme.key_fill };
+    let border = if is_on { theme.accent } else { theme.muted };
+    ink.frame(track, 10, fill, border);
+    let x = if is_on { track.right() - 10.0 } else { track.left() + 10.0 };
+    let knob = match (is_on, theme.is_dark) {
+        (false, _) => theme.muted,
+        (true, true) => Color32::from_rgb(20, 21, 26),
+        (true, false) => Color32::WHITE,
+    };
+    ink.painter.circle_filled(ink.at(pos2(x, end.y)), 6.0, knob);
 }

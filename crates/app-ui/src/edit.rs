@@ -7,6 +7,8 @@ pub struct Edit {
     anchor: usize,
 }
 
+const DOT: &str = "•";
+
 /// Marks are part of the letter before them, so the caret skips over them.
 fn is_mark(c: char) -> bool {
     matches!(c, '\u{0300}'..='\u{036F}' | '\u{064B}'..='\u{065F}' | '\u{0670}' | '\u{06D6}'..='\u{06DC}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}')
@@ -50,6 +52,21 @@ impl Edit {
         self.cursor = range.start + clean.len();
         self.anchor = self.cursor;
         self.text.replace_range(range, &clean);
+    }
+
+    /// The same with a dot for every letter, for passwords.
+    pub fn masked(&self) -> Self {
+        let dots = |end: usize| self.text[..end].chars().count() * DOT.len();
+        Self {
+            text: DOT.repeat(self.text.chars().count()),
+            cursor: dots(self.cursor),
+            anchor: dots(self.anchor),
+        }
+    }
+
+    /// A place in [`Self::masked`] as a place in this text.
+    pub fn unmasked(&self, at: usize) -> usize {
+        self.text.char_indices().nth(at / DOT.len()).map_or(self.text.len(), |(i, _)| i)
     }
 
     pub fn move_to(&mut self, position: usize, extend: bool) {
@@ -155,6 +172,15 @@ mod tests {
         e.step(true, false, false);
         e.step(false, true, false);
         assert_eq!(e.cursor(), 0);
+    }
+
+    #[test]
+    fn passwords_show_dots() {
+        let mut e = edit("aسb");
+        e.step(false, false, false);
+        let masked = e.masked();
+        assert_eq!((masked.text(), masked.cursor()), ("•••", 6));
+        assert_eq!((e.unmasked(3), e.unmasked(6), e.unmasked(9)), (1, 3, 4));
     }
 
     #[test]

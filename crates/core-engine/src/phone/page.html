@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="{{lang}}" dir="{{dir}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>apex-launch</title>
+<style>
+:root{color-scheme:light dark;--bg:#f6f6fa;--card:#fff;--text:#1c1d24;--muted:#646779;--line:#dcdde6;--accent:#5566e8;--on:#fff;--soft:#e9ebfd;--good:#17804a;--bad:#c42626}
+@media(prefers-color-scheme:dark){:root{--bg:#14151a;--card:#1d1f27;--text:#edeef3;--muted:#999caa;--line:#30323d;--accent:#7c8cff;--on:#14151a;--soft:#262a45;--good:#62cc8e;--bad:#ff7070}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--text);font:17px/1.5 system-ui,"Segoe UI",Tahoma,sans-serif;padding:0 16px calc(28px + env(safe-area-inset-bottom));max-width:620px;margin:auto}
+header{display:flex;align-items:center;gap:8px;padding:18px 2px 12px}
+h1{font-size:18px;margin:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#link{font-size:14px;color:var(--good)}#link.off{color:var(--bad)}
+nav{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:4px;margin-bottom:16px}
+button{font:inherit;color:inherit;background:none;border:0;border-radius:10px;padding:10px;min-height:44px;cursor:pointer;touch-action:manipulation}
+button:focus-visible,a:focus-visible,label:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+nav button[aria-selected=true]{background:var(--soft);color:var(--accent);font-weight:600}
+.big{display:block;width:100%;background:var(--accent);color:var(--on);font-weight:600;text-align:center;border-radius:14px;padding:14px;cursor:pointer;margin:0 0 12px}
+.big:disabled{opacity:.45}
+.second{background:var(--card);color:var(--text);border:1px solid var(--line)}
+input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+h2{font-size:14px;color:var(--muted);font-weight:600;margin:20px 2px 8px}
+ul{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+li,.card{background:var(--card);border:1px solid var(--line);border-radius:14px}
+li a,li>div{display:block;padding:12px 14px;color:inherit;text-decoration:none}
+.name{display:block;overflow-wrap:anywhere;unicode-bidi:plaintext}
+.note{color:var(--muted);font-size:14px}
+.bad{color:var(--bad)}.done{color:var(--good)}
+progress{width:100%;height:6px;accent-color:var(--accent)}
+textarea,input[type=text]{width:100%;font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin:0 0 12px;unicode-bidi:plaintext}
+#sheets{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:16px}
+#sheets figure{margin:0;position:relative}
+#sheets img{width:100%;aspect-ratio:3/4;object-fit:contain;background:var(--card);border:1px solid var(--line);border-radius:10px;display:block}
+#sheets figcaption{display:flex;justify-content:space-between;align-items:center;font-size:14px;color:var(--muted)}
+#editor{position:fixed;inset:0;background:var(--bg);display:flex;flex-direction:column;padding:12px 12px calc(12px + env(safe-area-inset-bottom));gap:10px;z-index:2}
+#stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center}
+#stage canvas{touch-action:none;max-width:100%;max-height:100%}
+.row{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:8px}
+.row button{background:var(--card);border:1px solid var(--line)}
+.row button[aria-pressed=true]{background:var(--soft);color:var(--accent)}
+.row .go{background:var(--accent);color:var(--on);font-weight:600;border-color:transparent}
+</style>
+</head>
+<body>
+<header><h1 id="pc">apex-launch</h1><span id="link" role="status"></span></header>
+<nav role="tablist">
+<button role="tab" data-tab="files" aria-selected="true"></button>
+<button role="tab" data-tab="scan" aria-selected="false"></button>
+<button role="tab" data-tab="text" aria-selected="false"></button>
+</nav>
+<section id="files">
+<label class="big"><span data-t="send"></span><input id="pick" type="file" multiple></label>
+<ul id="sent"></ul>
+<h2 data-t="offered"></h2>
+<ul id="offered"></ul>
+<p id="none" class="note" data-t="none"></p>
+</section>
+<section id="scan" hidden>
+<label class="big"><span data-t="shoot"></span><input id="shot" type="file" accept="image/*" capture="environment"></label>
+<label class="big second"><span data-t="gallery"></span><input id="gallery" type="file" accept="image/*" multiple></label>
+<div id="sheets"></div>
+<div id="finish" hidden>
+<input id="title" type="text" maxlength="100" autocomplete="off">
+<button id="make" class="big"></button>
+</div>
+<p id="scanned" class="note" role="status"></p>
+</section>
+<section id="text" hidden>
+<textarea id="words" rows="5" dir="auto"></textarea>
+<button id="tell" class="big" data-t="tell"></button>
+<p id="told" class="note" role="status"></p>
+<h2 data-t="fromPc"></h2>
+<div class="card" id="pcText" style="padding:12px 14px;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text" dir="auto"></div>
+<button id="copy" class="big second" style="margin-top:12px" data-t="copy" hidden></button>
+</section>
+<div id="editor" hidden role="dialog" aria-modal="true">
+<p class="note" style="margin:0" data-t="corners"></p>
+<div id="stage"><canvas id="view"></canvas></div>
+<div class="row"><button id="paper" aria-pressed="true" data-t="paper"></button><button id="turn" data-t="turn"></button><button id="whole" data-t="whole"></button></div>
+<div class="row"><button id="drop" data-t="drop"></button><button id="keep" class="go" data-t="keep"></button></div>
+</div>
+<script>
+"use strict";
+const T={en:{files:"Files",scan:"Scan",text:"Text",send:"Send files to the computer",offered:"From the computer",none:"Files you add on the computer appear here.",on:"Connected",off:"No connection",sent:"Sent",failed:"Not sent",shoot:"Photograph a page",gallery:"Choose photos",corners:"Drag the corners to the edges of the page.",paper:"Clean paper",turn:"Turn",whole:"Whole photo",drop:"Discard",keep:"Keep",title:"Name of the file (optional)",make:n=>n===1?"Send 1 page as PDF":`Send ${n} pages as PDF`,sending:"Sending…",made:"The PDF is on the computer.",remove:"Remove page",tell:"Send the text",told:"Sent to the computer.",fromPc:"From the computer",nothing:"Nothing yet.",copy:"Copy",copied:"Copied",badPhoto:"This photo cannot be opened."},
+ar:{files:"الملفات",scan:"مسح ضوئي",text:"نص",send:"إرسال ملفات إلى الكمبيوتر",offered:"من الكمبيوتر",none:"تظهر هنا الملفات التي تضيفها على الكمبيوتر.",on:"متصل",off:"لا يوجد اتصال",sent:"أُرسل",failed:"لم يُرسل",shoot:"تصوير صفحة",gallery:"اختيار صور",corners:"اسحب الزوايا إلى حواف الورقة.",paper:"تنظيف الورقة",turn:"تدوير",whole:"الصورة كاملة",drop:"تجاهل",keep:"اعتماد",title:"اسم الملف (اختياري)",make:n=>n===1?"إرسال صفحة واحدة بصيغة PDF":`إرسال الصفحات (${n}) بصيغة PDF`,sending:"جارٍ الإرسال…",made:"أصبح ملف PDF على الكمبيوتر.",remove:"إزالة الصفحة",tell:"إرسال النص",told:"أُرسل إلى الكمبيوتر.",fromPc:"من الكمبيوتر",nothing:"لا شيء بعد.",copy:"نسخ",copied:"نُسخ",badPhoto:"تعذر فتح هذه الصورة.",why:{"Closed on the computer":"أُغلق الاتصال من الكمبيوتر","Interrupted":"انقطع الاتصال","Too large":"الملف كبير جدًا","Too many pages":"عدد الصفحات كبير جدًا","Some pages are missing. Send them again":"بعض الصفحات ناقصة، أعد الإرسال"}}}[document.documentElement.lang];
+const $=id=>document.getElementById(id);
+document.querySelectorAll("[data-t]").forEach(e=>e.textContent=T[e.dataset.t]);
+$("title").placeholder=T.title;$("title").setAttribute("aria-label",T.title);$("words").setAttribute("aria-label",T.text);
+document.querySelectorAll("[data-tab]").forEach(b=>{b.textContent=T[b.dataset.tab];b.onclick=()=>{document.querySelectorAll("[data-tab]").forEach(o=>{o.setAttribute("aria-selected",o===b);$(o.dataset.tab).hidden=o!==b})}});
+const size=n=>{const u=["B","KB","MB","GB"];let i=0;while(n>=1024&&i<3){n/=1024;i++}return (i?n.toFixed(1):n)+" "+u[i]};
+
+// --- news from the computer
+let known="",busy=0;
+async function news(){
+  try{
+    const r=await fetch("state",{cache:"no-store"});if(!r.ok)throw 0;
+    const s=await r.json();
+    $("link").textContent=T.on;$("link").className="";
+    $("pc").textContent=s.pc||"apex-launch";
+    const now=JSON.stringify(s);
+    if(now!==known){known=now;
+      $("offered").replaceChildren(...s.files.map((f,i)=>{const li=document.createElement("li"),a=document.createElement("a"),n=document.createElement("span"),z=document.createElement("span");a.href="file/"+i;a.setAttribute("download",f.name);n.className="name";n.textContent=f.name;z.className="note";z.textContent=size(f.size);z.dir="ltr";a.append(n,z);li.append(a);return li}));
+      $("none").hidden=s.files.length>0;
+      $("pcText").textContent=s.text||T.nothing;$("copy").hidden=!s.text;
+    }
+  }catch{if(!busy){$("link").textContent=T.off;$("link").className="off"}}
+  setTimeout(news,2000);
+}
+news();
+
+// --- sending
+function post(path,body,onprogress){
+  return new Promise((ok,bad)=>{const x=new XMLHttpRequest();x.open("POST",path);x.upload.onprogress=e=>onprogress&&e.total&&onprogress(e.loaded/e.total);x.onload=()=>x.status===200?ok():bad(new Error((T.why||{})[x.responseText]||x.responseText));x.onerror=()=>bad(new Error(T.off));busy++;x.onloadend=()=>busy--;x.send(body)});
+}
+$("pick").onchange=async e=>{
+  const files=[...e.target.files];e.target.value="";
+  const rows=files.map(f=>{const li=document.createElement("li"),d=document.createElement("div"),n=document.createElement("span"),p=document.createElement("progress"),s=document.createElement("span");n.className="name";n.textContent=f.name;p.max=1;p.value=0;s.className="note";s.textContent=size(f.size);d.append(n,p,s);li.append(d);$("sent").prepend(li);return{f,p,s}});
+  for(const{f,p,s}of rows){
+    try{await post("file?name="+encodeURIComponent(f.name),f,v=>p.value=v);p.hidden=true;s.textContent=T.sent;s.className="done"}
+    catch(x){p.hidden=true;s.textContent=T.failed+(x.message?": "+x.message:"");s.className="bad"}
+  }
+};
+$("tell").onclick=async()=>{
+  const words=$("words").value.trim();if(!words)return;
+  try{await post("text",words);$("words").value="";$("told").textContent=T.told}catch(x){$("told").textContent=T.failed+": "+x.message}
+};
+$("copy").onclick=()=>{
+  // The modern way needs an encrypted page.
+  const r=document.createRange();r.selectNodeContents($("pcText"));const s=getSelection();s.removeAllRanges();s.addRange(r);
+  if(document.execCommand("copy"))$("copy").textContent=T.copied;
+  setTimeout(()=>$("copy").textContent=T.copy,1500);
+};
+
+// --- scanning
+const MOST=2200;let photo=null,corners=[],waiting=[],pages=[],held=-1;
+const view=$("view");
+function canvas(w,h){const c=document.createElement("canvas");c.width=Math.max(1,Math.round(w));c.height=Math.max(1,Math.round(h));return c}
+async function open(file){
+  const url=URL.createObjectURL(file);
+  try{const img=new Image();img.src=url;await img.decode();
+    const k=Math.min(1,MOST/Math.max(img.naturalWidth,img.naturalHeight));
+    const c=canvas(img.naturalWidth*k,img.naturalHeight*k);c.getContext("2d").drawImage(img,0,0,c.width,c.height);return c}
+  finally{URL.revokeObjectURL(url)}
+}
+const inset=(w,h,p)=>[[w*p,h*p],[w*(1-p),h*p],[w*(1-p),h*(1-p)],[w*p,h*(1-p)]];
+// A bright sheet on something darker: its outermost points are the corners.
+function detect(c){
+  const k=180/Math.max(c.width,c.height),s=canvas(c.width*k,c.height*k),g=s.getContext("2d",{willReadFrequently:true});
+  g.drawImage(c,0,0,s.width,s.height);
+  const w=s.width,h=s.height,d=g.getImageData(0,0,w,h).data,l=new Uint8Array(w*h),hist=new Array(256).fill(0);
+  for(let i=0;i<l.length;i++){l[i]=d[i*4]*.3+d[i*4+1]*.59+d[i*4+2]*.11;hist[l[i]]++}
+  let sum=0;hist.forEach((n,i)=>sum+=n*i);let nb=0,sb=0,best=0,cut=128;
+  for(let i=0;i<256;i++){nb+=hist[i];if(!nb||nb===l.length)continue;sb+=i*hist[i];const m=sb/nb-(sum-sb)/(l.length-nb),v=nb*(l.length-nb)*m*m;if(v>best){best=v;cut=i}}
+  const seen=new Uint8Array(l.length);let sheet=[];
+  for(let i=0;i<l.length;i++){if(seen[i]||l[i]<=cut)continue;const q=[i];seen[i]=1;
+    for(let j=0;j<q.length;j++){const p=q[j],x=p%w;for(const n of[x>0?p-1:-1,x<w-1?p+1:-1,p-w,p+w])if(n>=0&&n<l.length&&!seen[n]&&l[n]>cut){seen[n]=1;q.push(n)}}
+    if(q.length>sheet.length)sheet=q}
+  if(sheet.length<l.length*.2)return null;
+  const far=f=>{let b=-1e9,r;for(const p of sheet){const x=p%w,y=p/w|0,v=f(x,y);if(v>b){b=v;r=[x+.5,y+.5]}}return r};
+  const q=[far((x,y)=>-x-y),far((x,y)=>x-y),far((x,y)=>x+y),far((x,y)=>y-x)];
+  let area=0;q.forEach((a,i)=>{const b=q[(i+1)%4];area+=a[0]*b[1]-b[0]*a[1]});area=Math.abs(area)/2;
+  // Not a sheet when the shape is ragged, or when it fills the photo anyway.
+  if(area<l.length*.2||sheet.length/area<.8||sheet.length/area>1.15||area>l.length*.97)return null;
+  return q.map(([x,y])=>[x/k,y/k]);
+}
+function next(){
+  if(!waiting.length){photo=null;$("editor").hidden=true;return}
+  const file=waiting.shift();
+  open(file).then(c=>{photo=c;corners=detect(c)||inset(c.width,c.height,.03);$("editor").hidden=false;draw()}).catch(()=>{$("scanned").textContent=T.badPhoto;next()});
+}
+function draw(){
+  const box=$("stage").getBoundingClientRect(),k=Math.min(box.width/photo.width,box.height/photo.height),r=devicePixelRatio||1;
+  view.width=photo.width*k*r;view.height=photo.height*k*r;view.style.width=photo.width*k+"px";view.style.height=photo.height*k+"px";
+  const g=view.getContext("2d"),z=k*r;g.drawImage(photo,0,0,view.width,view.height);
+  g.beginPath();g.rect(0,0,view.width,view.height);corners.forEach(([x,y],i)=>i?g.lineTo(x*z,y*z):g.moveTo(x*z,y*z));g.closePath();g.fillStyle="rgba(0,0,0,.5)";g.fill("evenodd");
+  g.lineWidth=2.5*r;g.strokeStyle="#7c8cff";g.beginPath();corners.forEach(([x,y],i)=>i?g.lineTo(x*z,y*z):g.moveTo(x*z,y*z));g.closePath();g.stroke();
+  for(const[x,y]of corners){g.beginPath();g.arc(x*z,y*z,11*r,0,7);g.fillStyle="rgba(124,140,255,.45)";g.fill();g.stroke()}
+}
+const at=e=>{const b=view.getBoundingClientRect();return[(e.clientX-b.left)/b.width*photo.width,(e.clientY-b.top)/b.height*photo.height]};
+view.onpointerdown=e=>{const[x,y]=at(e);const d=corners.map(c=>Math.hypot(c[0]-x,c[1]-y));held=d.indexOf(Math.min(...d));view.setPointerCapture(e.pointerId)};
+view.onpointermove=e=>{if(held<0)return;const[x,y]=at(e);corners[held]=[Math.min(photo.width,Math.max(0,x)),Math.min(photo.height,Math.max(0,y))];draw()};
+view.onpointerup=view.onpointercancel=()=>held=-1;
+addEventListener("resize",()=>photo&&draw());
+$("turn").onclick=()=>{const c=canvas(photo.height,photo.width),g=c.getContext("2d");g.translate(c.width,0);g.rotate(Math.PI/2);g.drawImage(photo,0,0);const h=photo.height;corners=corners.map(([x,y])=>[h-y,x]);corners.unshift(corners.pop());photo=c;draw()};
+$("whole").onclick=()=>{corners=inset(photo.width,photo.height,0);draw()};
+$("paper").onclick=()=>{const b=$("paper");b.setAttribute("aria-pressed",b.getAttribute("aria-pressed")!=="true")};
+$("drop").onclick=next;
+// The square 0..1 onto the four corners.
+function mapping([a,b,c,d]){
+  const x=a[0]-b[0]+c[0]-d[0],y=a[1]-b[1]+c[1]-d[1],x1=b[0]-c[0],x2=d[0]-c[0],y1=b[1]-c[1],y2=d[1]-c[1],n=x1*y2-x2*y1;
+  const g=(x*y2-x2*y)/n,h=(x1*y-x*y1)/n;
+  return[b[0]-a[0]+g*b[0],d[0]-a[0]+h*d[0],a[0],b[1]-a[1]+g*b[1],d[1]-a[1]+h*d[1],a[1],g,h];
+}
+function straighten(c,q){
+  const len=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
+  let w=Math.max(len(q[0],q[1]),len(q[3],q[2])),h=Math.max(len(q[0],q[3]),len(q[1],q[2]));
+  if(w<20||h<20)return c;
+  const k=Math.min(1,MOST/Math.max(w,h));w=Math.round(w*k);h=Math.round(h*k);
+  const m=mapping(q),W=c.width,H=c.height,s=c.getContext("2d").getImageData(0,0,W,H).data,out=canvas(w,h),g=out.getContext("2d"),o=g.createImageData(w,h),d=o.data;
+  for(let j=0,p=0;j<h;j++){const v=(j+.5)/h;for(let i=0;i<w;i++,p+=4){const u=(i+.5)/w,t=m[6]*u+m[7]*v+1;
+    const x=Math.min(W-1.001,Math.max(0,(m[0]*u+m[1]*v+m[2])/t-.5)),y=Math.min(H-1.001,Math.max(0,(m[3]*u+m[4]*v+m[5])/t-.5));
+    const x0=x|0,y0=y|0,fx=x-x0,fy=y-y0,r=(y0*W+x0)*4,n=r+W*4;
+    for(let e=0;e<3;e++)d[p+e]=(s[r+e]*(1-fx)+s[r+4+e]*fx)*(1-fy)+(s[n+e]*(1-fx)+s[n+4+e]*fx)*fy;d[p+3]=255}}
+  g.putImageData(o,0,0);return out;
+}
+// Even light: divide by the brightness of the paper around each place.
+function clean(c){
+  const N=16,M=22,s=canvas(N*10,M*10),sg=s.getContext("2d",{willReadFrequently:true});sg.drawImage(c,0,0,s.width,s.height);
+  const sd=sg.getImageData(0,0,s.width,s.height).data,small=canvas(N,M),mg=small.getContext("2d"),mi=mg.createImageData(N,M);
+  for(let y=0;y<M;y++)for(let x=0;x<N;x++){const cell=[[],[],[]];for(let j=0;j<10;j++)for(let i=0;i<10;i++){const p=((y*10+j)*s.width+x*10+i)*4;for(let e=0;e<3;e++)cell[e].push(sd[p+e])}
+    for(let e=0;e<3;e++){cell[e].sort((a,b)=>a-b);mi.data[(y*N+x)*4+e]=Math.max(40,cell[e][82])}mi.data[(y*N+x)*4+3]=255}
+  mg.putImageData(mi,0,0);
+  const big=canvas(c.width,c.height),bg=big.getContext("2d");bg.imageSmoothingQuality="high";bg.drawImage(small,0,0,c.width,c.height);
+  const b=bg.getImageData(0,0,c.width,c.height).data,g=c.getContext("2d"),o=g.getImageData(0,0,c.width,c.height),d=o.data;
+  for(let p=0;p<d.length;p+=4)for(let e=0;e<3;e++){const v=d[p+e]/b[p+e];d[p+e]=Math.max(0,Math.min(255,(v-.35)/.57*255))}
+  g.putImageData(o,0,0);return c;
+}
+$("keep").onclick=()=>{
+  $("keep").disabled=true;
+  setTimeout(()=>{
+    let c=straighten(photo,corners);if($("paper").getAttribute("aria-pressed")==="true")c=clean(c);
+    c.toBlob(b=>{pages.push({blob:b,url:URL.createObjectURL(b)});$("keep").disabled=false;list();next()},"image/jpeg",.82);
+  },30);
+};
+function list(){
+  $("sheets").replaceChildren(...pages.map((p,i)=>{const f=document.createElement("figure"),m=document.createElement("img"),c=document.createElement("figcaption"),n=document.createElement("span"),x=document.createElement("button");m.src=p.url;m.alt="";n.textContent=i+1;x.textContent="✕";x.setAttribute("aria-label",T.remove+" "+(i+1));x.onclick=()=>{URL.revokeObjectURL(p.url);pages.splice(i,1);list()};c.append(n,x);f.append(m,c);return f}));
+  $("finish").hidden=!pages.length;$("make").textContent=T.make(pages.length);if(pages.length)$("scanned").textContent="";
+}
+const take=e=>{waiting.push(...e.target.files);e.target.value="";if(!photo)next()};
+$("shot").onchange=take;$("gallery").onchange=take;
+$("make").onclick=async()=>{
+  const id=Date.now(),b=$("make"),n=pages.length;b.disabled=true;
+  try{for(let i=0;i<n;i++){b.textContent=`${T.sending} ${i+1}/${n}`;await post(`scan?scan=${id}&page=${i}`,pages[i].blob)}
+    await post(`pdf?scan=${id}&count=${n}&name=${encodeURIComponent($("title").value.trim())}`,"");
+    pages.forEach(p=>URL.revokeObjectURL(p.url));pages=[];$("title").value="";list();$("scanned").textContent=T.made}
+  catch(x){$("scanned").textContent=T.failed+": "+x.message;b.textContent=T.make(n)}
+  b.disabled=false;
+};
+</script>
+</body>
+</html>

@@ -21,6 +21,7 @@ use eframe::egui::{self, Key, Modifiers, ViewportCommand};
 use parking_lot::{Mutex, RwLock};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+use crate::desk::{Desk, Page};
 use crate::edit::Edit;
 use crate::folder::{self, FolderTab, News, Setting};
 use crate::i18n;
@@ -84,10 +85,10 @@ pub(crate) struct Running {
 
 pub struct Launcher {
     pub(crate) shared: Arc<Shared>,
-    host: Host,
+    pub(crate) host: Host,
     events: Receiver<Event>,
     /// Lets background work report back like the host does.
-    reports: Sender<Event>,
+    pub(crate) reports: Sender<Event>,
     requests: Sender<Request>,
     responses: Receiver<Response>,
     toolbox: Toolbox,
@@ -121,10 +122,15 @@ pub struct Launcher {
     pub(crate) confirm: Option<Confirm>,
     pub(crate) menu: Option<Menu>,
     pub(crate) settings: Option<settings::Page>,
+    /// The page for work on files.
+    pub(crate) desk: Option<Desk>,
+    /// The page for exchanging things with a phone, in front of the other one.
+    #[cfg(feature = "tool-phone")]
+    pub(crate) phone: Option<crate::phone::Link>,
     pub(crate) notice: Option<(String, Instant)>,
     generation: u64,
 
-    window: WindowId,
+    pub(crate) window: WindowId,
     /// Where the window was when it was last hidden, also in earlier runs.
     placement: Option<Placement>,
     placement_file: PathBuf,
@@ -133,13 +139,13 @@ pub struct Launcher {
     /// Stay open and in front, whatever is clicked. Until the program ends.
     pub(crate) pinned: bool,
     /// The dialog for choosing a folder has the focus.
-    dialog_open: bool,
+    pub(crate) dialog_open: bool,
     /// To go back to when the new shortcut turns out to be taken.
     previous_hotkey: Option<String>,
     previous_window: WindowId,
     pub(crate) visible: bool,
     /// Take the foreground in the next frame, once the window is visible.
-    needs_focus: bool,
+    pub(crate) needs_focus: bool,
     had_focus: bool,
     lost_focus: Option<Instant>,
     apps_loaded: Instant,
@@ -258,6 +264,9 @@ impl Launcher {
             confirm: None,
             menu: None,
             settings: None,
+            desk: None,
+            #[cfg(feature = "tool-phone")]
+            phone: None,
             notice: problem.map(|p| (p, Instant::now())),
             generation: 0,
             window,
@@ -627,6 +636,21 @@ impl Launcher {
                         self.save_settings(ctx, |config| settings::add_folder(config, &folder));
                     }
                 }
+                Event::FilesPicked(purpose, files) => {
+                    self.dialog_open = false;
+                    self.needs_focus = self.visible;
+                    self.files_picked(purpose, files);
+                }
+                Event::WorkDone(id, result) => self.work_done(id, result),
+                Event::Undone(result) => {
+                    let (Ok(message) | Err(message)) = result.map(|done| done.message);
+                    self.tell(message);
+                    self.repeat_tool();
+                }
+                #[cfg(feature = "tool-pdf")]
+                Event::SealReady(id, picture) => self.seal_ready(ctx, id, picture),
+                #[cfg(feature = "tool-phone")]
+                Event::PhoneNews => self.phone_news(),
                 Event::Quit => self.perform(ctx, Action::Quit),
                 Event::HotkeyUnavailable if self.previous_hotkey.is_some() => {
                     let old = self.previous_hotkey.take().unwrap_or_default();
@@ -992,6 +1016,10 @@ impl Launcher {
                 self.dismiss(ctx);
                 self.in_background(move || launch.run());
             }
+            Effect::Work(job, files) => self.open_desk(job, files),
+            #[cfg(feature = "tool-phone")]
+            Effect::Phone(files) => self.open_phone(ctx, files),
+            Effect::UndoRename => self.undo_rename(ctx),
             Effect::Do(task) => match task.question() {
                 Some(question) => {
                     self.confirm = Some(Confirm { question, accept: false, pending: Pending::Task(task) });
@@ -1020,6 +1048,14 @@ impl Launcher {
             wake.request_repaint();
             Ok(())
         });
+    }
+
+    /// Say it here, or beside the clock while the window is hidden.
+    pub(crate) fn tell(&mut self, message: String) {
+        if !self.visible {
+            self.host.inform(&i18n::tr(&message));
+        }
+        self.set_notice(message);
     }
 
     fn task_done(&mut self, ctx: &egui::Context, task: &Task, result: Result<Done, String>) {
@@ -1057,6 +1093,12 @@ impl Launcher {
                 _ => self.repeat_tool(),
             },
         }
+    }
+
+    /// Ask before a task, if it has a question.
+    #[cfg(feature = "tool-phone")]
+    pub(crate) fn offer_task(&mut self, ctx: &egui::Context, task: Task) {
+        self.apply(ctx, Effect::Do(task));
     }
 
     pub(crate) fn accept_confirm(&mut self, ctx: &egui::Context) {
@@ -1102,6 +1144,13 @@ impl Launcher {
                 }
                 return;
             }
+            #[cfg(feature = "tool-pdf")]
+            Choice::PdfTools => {
+                if let Some(Item::Hit(hit)) = self.selected_item() {
+                    self.menu = Some(Menu::of_pdf(&hit.name));
+                }
+                return;
+            }
             Choice::ForgetPast => return self.perform(ctx, Action::ClearSearchHistory),
             _ => {}
         }
@@ -1120,6 +1169,9 @@ impl Launcher {
             Some(Item::Hit(hit)) => {
                 let file = self.app_of(&hit).map_or(Some(hit.path.clone()), |a| a.program);
                 match (choice, file) {
+                    (Choice::Work(job), _) => self.open_desk(job, vec![hit.path.clone().into()]),
+                    #[cfg(feature = "tool-phone")]
+                    (Choice::SendToPhone, Some(file)) => self.open_phone(ctx, vec![file.into()]),
                     (Choice::SearchHere, _) => {
                         self.edit.set("");
                         self.search_in(&hit.path);
@@ -1164,13 +1216,13 @@ impl Launcher {
         }
     }
 
-    fn copy(&mut self, text: &str, message: &str) -> bool {
+    pub(crate) fn copy(&mut self, text: &str, message: &str) -> bool {
         let copied = clipboard::set_text(self.host.window(), text);
         self.set_notice(if copied { message } else { CLIPBOARD_BUSY });
         copied
     }
 
-    fn in_background(&self, work: impl FnOnce() -> Result<(), String> + Send + 'static) {
+    pub(crate) fn in_background(&self, work: impl FnOnce() -> Result<(), String> + Send + 'static) {
         let host = self.host;
         shell::in_background(work, move |message| host.notify(message));
     }
@@ -1353,6 +1405,8 @@ impl Launcher {
                         self.confirm_key(ctx, key, repeat);
                     } else if self.menu.is_some() {
                         self.menu_key(ctx, key, repeat, modifiers);
+                    } else if self.page() != Page::Search {
+                        self.page_key(ctx, key, repeat, modifiers);
                     } else if self.settings.is_some() {
                         self.settings_key(ctx, key, repeat, modifiers);
                     } else {
@@ -1362,8 +1416,12 @@ impl Launcher {
                 egui::Event::Text(text) | egui::Event::Ime(egui::ImeEvent::Commit(text))
                     if self.confirm.is_none() && self.menu.is_none() && self.settings.is_none() =>
                 {
-                    self.field().insert(&text);
-                    self.refresh();
+                    if self.page() == Page::Search {
+                        self.field().insert(&text);
+                        self.refresh();
+                    } else {
+                        self.page_text(&text);
+                    }
                 }
                 _ => {}
             }
@@ -1572,11 +1630,18 @@ impl eframe::App for Launcher {
             Some(false) if self.had_focus => {
                 self.lost_focus = Some(Instant::now());
                 self.had_focus = false;
-                if !self.pinned && !self.dialog_open {
+                // Files are dragged in from other windows, so those pages stay.
+                if !self.pinned && !self.dialog_open && self.page() == Page::Search {
                     return self.hide(&ctx);
                 }
             }
             _ => {}
+        }
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        if !dropped.is_empty() {
+            self.add_files(
+                dropped.into_iter().map(|f| f.path().to_path_buf()).filter(|p| p.is_absolute()).collect(),
+            );
         }
         self.handle_input(&ctx);
         if self.visible {
@@ -1605,7 +1670,7 @@ fn environment(shared: &Arc<Shared>, config: &Config) -> Environment {
         let hits = shared.indexer.index().read().search(name, &Filter::default(), 30, &HashMap::new());
         hits.into_iter().filter(|h| h.kind != Kind::App).take(6).map(|h| h.path).collect()
     };
-    Environment { find: Box::new(find), notes: Mutex::new(notes_file(config)) }
+    Environment { find: Box::new(find), notes: Mutex::new(notes_file(config)), data: win::data_dir() }
 }
 
 /// Read the installed apps in the background; it takes a few hundred ms.

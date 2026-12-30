@@ -2,12 +2,18 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod desk;
+mod desk_view;
 mod edit;
 mod folder;
 mod i18n;
 mod ink;
 mod menu;
+#[cfg(feature = "tool-pdf")]
+mod pages;
 mod panes;
+#[cfg(feature = "tool-phone")]
+mod phone;
 mod preview;
 mod search;
 mod settings;
@@ -128,8 +134,7 @@ fn run(show: bool) -> Result<(), String> {
         .with_active(false)
         .with_transparent(true)
         .with_taskbar(false)
-        .with_always_on_top()
-        .with_drag_and_drop(false);
+        .with_always_on_top();
     let options = eframe::NativeOptions {
         viewport,
         renderer: eframe::Renderer::Glow,

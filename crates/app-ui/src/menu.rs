@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 
+use core_engine::desk::Job;
 use core_engine::filters::Kind;
 use core_engine::index::App;
 use core_engine::toolbox::Effect;
@@ -24,6 +25,12 @@ pub enum Choice {
     CopyFile,
     CopyPath,
     CopyName,
+    /// Open the page for this job with the file.
+    Work(Job),
+    #[cfg(feature = "tool-pdf")]
+    PdfTools,
+    #[cfg(feature = "tool-phone")]
+    SendToPhone,
     Pin,
     SaveAsSnippet,
     CloseWindow,
@@ -65,6 +72,16 @@ impl Menu {
         Self { title: tr("Earlier searches").into(), entries, selected: 0 }
     }
 
+    /// What can be done with a PDF file.
+    #[cfg(feature = "tool-pdf")]
+    pub fn of_pdf(name: &str) -> Self {
+        use core_engine::desk::pdf::Op;
+        let ops = Op::ALL.into_iter().filter(|op| *op != Op::FromImages);
+        let entries =
+            ops.map(|op| Entry { choice: Choice::Work(Job::Pdf(op)), label: tr(op.info().title), keys: "" });
+        Self { title: name.to_owned(), entries: entries.collect(), selected: 0 }
+    }
+
     /// `app` is the entry behind an app result. `None` when there is only one
     /// thing to do anyway.
     pub fn of(row: &Row, app: Option<&App>, recent: bool) -> Option<Self> {
@@ -95,6 +112,29 @@ impl Menu {
                 }
                 if !is_app && !is_folder {
                     add(Choice::OpenWith, "Open with…", "");
+                }
+                #[cfg(feature = "tool-pdf")]
+                match hit.kind {
+                    Kind::Pdf => add(Choice::PdfTools, "PDF tools…", ""),
+                    Kind::Image
+                        if Job::Pdf(core_engine::desk::pdf::Op::FromImages).takes(hit.path.as_ref()) =>
+                    {
+                        add(
+                            Choice::Work(Job::Pdf(core_engine::desk::pdf::Op::FromImages)),
+                            "Pictures to PDF",
+                            "",
+                        );
+                    }
+                    _ => {}
+                }
+                #[cfg(feature = "tool-phone")]
+                if !is_app && !is_folder {
+                    add(Choice::SendToPhone, "Send to phone", "");
+                }
+                if !is_app {
+                    let label =
+                        if is_folder { "Rename the files inside…" } else { "Rename with a pattern…" };
+                    add(Choice::Work(Job::Rename), label, "");
                 }
                 if !is_app {
                     add(Choice::CopyFile, if is_folder { "Copy folder" } else { "Copy file" }, "");

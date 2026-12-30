@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/core-engine", "crates/app-ui"]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -25,6 +25,7 @@ opt-level = 2
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+# Not "abort": a damaged file may only end the job that reads it.
+panic = "unwind"
 strip = "symbols"
 incremental = false

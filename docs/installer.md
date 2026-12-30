@@ -38,7 +38,7 @@ startup setting follows the installer.
 
 Windows 10 and 11 reserve pinning for the user: there is no supported way for an
 installer to do it, and the workarounds break with updates. So the installer
-starts apex-launch, whose magnifier then shows on the taskbar, and explains:
+starts apex-launch, whose golden peak then shows on the taskbar, and explains:
 right-click it and choose "Pin to taskbar".
 
 Organizations can pin it for everyone with a taskbar layout policy
@@ -48,7 +48,7 @@ menu shortcut.
 ## Without questions
 
 ```powershell
-apex-launch-0.5.0-setup.exe /VERYSILENT /TASKS="startup,startmenu,path" /HOTKEY="Ctrl+Space" /CLIPBOARD=off
+apex-launch-0.6.0-setup.exe /VERYSILENT /TASKS="startup,startmenu,path" /HOTKEY="Ctrl+Space" /CLIPBOARD=off
 ```
 
 `/NOSTART` does not start the program afterwards. `/HOTKEY` accepts

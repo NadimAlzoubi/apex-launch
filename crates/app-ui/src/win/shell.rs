@@ -1,7 +1,7 @@
 //! Opening things, allowlisted system actions, and startup registration.
 
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
 use core_engine::actions::Action;
@@ -9,9 +9,10 @@ use core_engine::index::{App, Source};
 use core_engine::os;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, OAIF_EXEC, OPENASINFO,
-    SHOpenWithDialog, SIGDN_FILESYSPATH,
+    FILEOPENDIALOGOPTIONS, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS,
+    FileOpenDialog, IFileOpenDialog, OAIF_EXEC, OPENASINFO, SHOpenWithDialog, SIGDN_FILESYSPATH,
 };
 use windows::core::PCWSTR;
 use windows_sys::Win32::Foundation::{ERROR_CANCELLED, ERROR_SUCCESS, GetLastError, HWND};
@@ -257,6 +258,48 @@ pub fn pick_folder(owner: WindowId) -> Option<String> {
         let text = path.to_string().ok();
         CoTaskMemFree(Some(path.as_ptr().cast()));
         text
+    }
+}
+
+/// Let the user choose files. `kinds` are a name and patterns such as `*.pdf`.
+/// Call in the background, like [`pick_folder`].
+pub fn pick_files(owner: WindowId, many: bool, kinds: Option<(&str, &str)>) -> Vec<PathBuf> {
+    let owner = windows::Win32::Foundation::HWND(owner as _);
+    let kinds = kinds.map(|(name, patterns)| (wide(name), wide(patterns)));
+    // SAFETY: COM is initialised on this thread; the texts outlive the dialog,
+    // and the paths are copied and freed.
+    let chosen = || unsafe {
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        let many = if many { FOS_ALLOWMULTISELECT } else { FILEOPENDIALOGOPTIONS(0) };
+        dialog.SetOptions(dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | many)?;
+        if let Some((name, patterns)) = &kinds {
+            let filter =
+                COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: PCWSTR(patterns.as_ptr()) };
+            dialog.SetFileTypes(&[filter])?;
+        }
+        dialog.Show(Some(owner))?;
+        let items = dialog.GetResults()?;
+        let mut paths = Vec::new();
+        for at in 0..items.GetCount()? {
+            let path = items.GetItemAt(at)?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            paths.extend(path.to_string().map(PathBuf::from));
+            CoTaskMemFree(Some(path.as_ptr().cast()));
+        }
+        windows::core::Result::Ok(paths)
+    };
+    chosen().unwrap_or_default()
+}
+
+/// Where browsers save files.
+#[cfg(feature = "tool-phone")]
+pub fn downloads() -> Option<PathBuf> {
+    use windows::Win32::UI::Shell::{FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    // SAFETY: the path is copied and freed.
+    unsafe {
+        let path = SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None).ok()?;
+        let text = path.to_string().ok();
+        CoTaskMemFree(Some(path.as_ptr().cast()));
+        text.map(PathBuf::from)
     }
 }
 

@@ -22,6 +22,8 @@ all-tools = [
     "tool-img2pdf",
     "tool-lock",
     "tool-net-live",
+    "tool-pdf",
+    "tool-phone",
     "tool-qr",
     "tool-scan",
     "tool-smb",
@@ -33,6 +35,8 @@ tool-dupes = []
 tool-img2pdf = ["dep:image", "dep:pdf-writer"]
 tool-lock = ["windows-sys/Win32_System_RestartManager"]
 tool-net-live = []
+tool-pdf = ["tool-img2pdf", "dep:lopdf", "dep:windows", "image/jpeg"]
+tool-phone = ["tool-img2pdf", "tool-qr"]
 tool-qr = ["dep:qrcodegen"]
 tool-scan = []
 tool-smb = ["windows-sys/Win32_NetworkManagement_WNet"]
@@ -42,6 +46,7 @@ crossbeam-channel.workspace = true
 globset = "0.4.22"
 ignore = "0.4.35"
 image = { version = "0.25.10", default-features = false, features = ["bmp", "png"], optional = true }
+lopdf = { version = "0.48.0", default-features = false, optional = true }
 miniz_oxide = { version = "0.9", features = ["with-alloc"] }
 notify = "9.0.1"
 nucleo-matcher = "0.3.1"
@@ -56,6 +61,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
 
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", optional = true, features = ["Data_Pdf", "Foundation", "Storage_Streams", "UI", "Win32_System_Com"] }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

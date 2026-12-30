@@ -40,6 +40,8 @@ UninstallDisplayIcon={app}\apex-launch.exe
 WizardStyle=modern
 Compression=lzma2/max
 SolidCompression=yes
+; Makes Windows show a changed program icon at once.
+ChangesAssociations=yes
 ChangesEnvironment=yes
 ; The program is asked to quit in PrepareToInstall instead.
 CloseApplications=no
@@ -73,8 +75,8 @@ en.PinTitle=Pin to the taskbar
 ar.PinTitle=التثبيت في شريط المهام
 en.PinSub=Windows lets only you do this, not an installer.
 ar.PinSub=لا يسمح Windows لبرامج التثبيت بذلك، فالخطوة لك.
-en.PinText=A magnifier is now on your taskbar.%n%n1.  Right-click it.%n2.  Choose "Pin to taskbar".%n3.  Drag it to where you want it.%n%nWithout pinning, it is there whenever apex-launch is running.
-ar.PinText=ظهرت الآن عدسة بحث على شريط المهام.%n%n1.  انقر عليها بالزر الأيمن.%n2.  اختر «تثبيت في شريط المهام».%n3.  اسحبها إلى المكان الذي تريده.%n%nوحتى دون تثبيت، تبقى ظاهرة ما دام البرنامج يعمل.
+en.PinText=The golden peak of apex-launch is now on your taskbar.%n%n1.  Right-click it.%n2.  Choose "Pin to taskbar".%n3.  Drag it to where you want it.%n%nWithout pinning, it is there whenever apex-launch is running.
+ar.PinText=ظهرت الآن أيقونة القمة الذهبية على شريط المهام.%n%n1.  انقر عليها بالزر الأيمن.%n2.  اختر «تثبيت في شريط المهام».%n3.  اسحبها إلى المكان الذي تريده.%n%nوحتى دون تثبيت، تبقى ظاهرة ما دام البرنامج يعمل.
 en.PinDone=I have pinned it
 ar.PinDone=ثبّتّها
 en.PinLater=You have not ticked "I have pinned it". Continue without pinning? You can do it at any time.

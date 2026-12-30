@@ -63,6 +63,9 @@ pub enum Task {
     Disconnect {
         name: String,
     },
+    /// Let phones on this network reach the program.
+    #[cfg(feature = "tool-phone")]
+    OpenFirewall,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,6 +181,12 @@ impl Task {
                 format!("{name}. It must not have open files."),
                 "Disconnect",
             ),
+            #[cfg(feature = "tool-phone")]
+            Self::OpenFirewall => ask(
+                "Let phones on this network connect?".into(),
+                "Adds a rule to the Windows firewall, for this program only.".into(),
+                "Allow",
+            ),
             #[cfg(feature = "tool-img2pdf")]
             Self::MakePdf { .. } => None,
             Self::Service { operation: Operation::Start, .. }
@@ -206,11 +215,15 @@ impl Task {
             Self::DeleteEmpty { folders, .. } => empty::delete(folders),
             Self::Clean { target, .. } => clean::run(*target),
             #[cfg(feature = "tool-img2pdf")]
-            Self::MakePdf { images, output } => super::pdf::create(images, output),
+            Self::MakePdf { images, output } => {
+                super::img2pdf::create(images, output, super::img2pdf::Paper::A4)
+            }
             #[cfg(feature = "tool-dupes")]
             Self::RecycleDuplicate { file, twin } => super::dupes::recycle(file, twin),
             #[cfg(feature = "tool-smb")]
             Self::Disconnect { name } => super::smb::disconnect(name),
+            #[cfg(feature = "tool-phone")]
+            Self::OpenFirewall => crate::phone::open_firewall(),
         }
     }
 
@@ -222,6 +235,8 @@ impl Task {
             Self::EndProcess(p) => list(&["end", &p.pid.to_string(), &p.created.to_string(), &p.name]),
             Self::Service { name, operation } => list(&["service", operation.word(), name]),
             Self::ClearPrintQueue => list(&["clear-print-queue"]),
+            #[cfg(feature = "tool-phone")]
+            Self::OpenFirewall => list(&["open-firewall"]),
             Self::Clean { target, .. } => list(&["clean", target.word()]),
             Self::SetStartup { entry, enabled } => list(&[
                 "startup",
@@ -244,6 +259,8 @@ impl Task {
             ["service", operation, name] => {
                 Self::Service { name: (*name).into(), operation: Operation::from_word(operation)? }
             }
+            #[cfg(feature = "tool-phone")]
+            ["open-firewall"] => Self::OpenFirewall,
             ["clear-print-queue"] => Self::ClearPrintQueue,
             ["clean", target] => Self::Clean { target: Target::from_word(target)?, size: 0 },
             ["startup", state @ ("enable" | "disable"), place, name] => {
@@ -292,6 +309,8 @@ mod tests {
             Task::Service { name: "Print Spooler".into(), operation: Operation::Restart },
             Task::ClearPrintQueue,
             Task::Clean { target: Target::WindowsTemp, size: 0 },
+            #[cfg(feature = "tool-phone")]
+            Task::OpenFirewall,
         ] {
             let arguments = task.arguments().unwrap();
             let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();

@@ -31,6 +31,11 @@ try {
 $packages = @{}
 foreach ($package in $metadata['packages']) { $packages["$($package['name']) $($package['version'])"] = $package }
 
+function Find-LicenseFile($Package) {
+    Get-ChildItem -LiteralPath (Split-Path $Package['manifest_path']) -Recurse -File |
+        Where-Object { $_.Name -match '^(licen[sc]e|copying|notice|copyright|unlicense|ofl)' -and $_.Extension -in '', '.txt', '.md', '.mit', '.apache', '.html' }
+}
+
 $list = @()
 $without = @()
 $texts = [ordered]@{}
@@ -43,8 +48,14 @@ foreach ($line in $tree | Sort-Object -Unique) {
     if ($name -in 'app-ui', 'core-engine') { continue }
     if (-not $package) { throw "No metadata for $id" }
     $list += "$id  [$license]  $($package['repository'])"
-    $files = @(Get-ChildItem -LiteralPath (Split-Path $package['manifest_path']) -Recurse -File |
-        Where-Object { $_.Name -match '^(licen[sc]e|copying|notice|copyright|unlicense|ofl)' -and $_.Extension -in '', '.txt', '.md', '.mit', '.apache', '.html' })
+    $files = @(Find-LicenseFile $package)
+    if (-not $files -and $license -notmatch 'MIT') {
+        # Libraries from one repository share its license; only some publish the file.
+        $sibling = $metadata['packages'] | Where-Object {
+            $package['repository'] -and $_['repository'] -eq $package['repository'] -and $_['license'] -eq $package['license'] -and (Find-LicenseFile $_)
+        } | Select-Object -First 1
+        if ($sibling) { $files = @(Find-LicenseFile $sibling) }
+    }
     if (-not $files) {
         if ($license -notmatch 'MIT') { throw "$id has no license file and does not offer the MIT License." }
         $authors = ($package['authors'] -join ', ') -replace ' <[^>]*>', ''

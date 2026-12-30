@@ -12,10 +12,12 @@ use eframe::egui::{
 };
 
 use crate::app::{Launcher, Mode};
+use crate::desk::Page;
+use crate::edit::Edit;
 use crate::i18n::{is_arabic, tr};
 use crate::ink::{Ink, Side, Symbol};
 use crate::search::{Item, Row, Scope};
-use crate::text::{Font, Highlight, Style, is_rtl_char, sanitize};
+use crate::text::{Font, Highlight, Style, TextEngine, is_rtl_char, sanitize};
 use crate::theme::{self, Theme};
 
 const MENU_ROW: f32 = 38.0;
@@ -77,7 +79,11 @@ impl Launcher {
         };
 
         let search = Rect::from_min_size(panel.min, vec2(panel.width(), theme::SEARCH_HEIGHT));
-        if self.settings.is_some() && self.confirm.is_none() {
+        let body = Rect::from_min_max(search.left_bottom(), footer.right_top());
+        if self.page() != Page::Search {
+            moving |= self.draw_page(ui, &ink, search, body);
+            hairline(search.bottom(), &self.theme);
+        } else if self.settings.is_some() && self.confirm.is_none() {
             self.draw_settings(
                 ui,
                 &ink,
@@ -184,80 +190,15 @@ impl Launcher {
         }
     }
 
-    /// A text field; true when it was clicked without having the focus.
+    /// The search text or the folder path; true when it was clicked without
+    /// having the focus.
     fn draw_field(&mut self, ui: &Ui, ink: &Ink, field: Rect, size: f32, hint: &str, is_path: bool) -> bool {
-        // Text has its own direction, so from here on places are real ones.
-        let field = ink.rect(field);
-        let painter = &ink.painter;
-        let middle = field.center().y;
         let focused = is_path == (self.scope == Scope::Folder && self.folder.on_path);
         let edit = if is_path { &mut self.folder.path } else { &mut self.edit };
-        let style = Style::new(size, if is_path && !focused { self.theme.muted } else { self.theme.text });
-        if edit.text().is_empty() {
-            // Same path as typed text, so both share a baseline.
-            let style = Style::new(size, self.theme.faint);
-            let line = self.text.line(painter, &tr(hint), style, field.width() - 6.0, None);
-            let left = if ink.is_mirrored() { field.right() - 4.0 - line.width } else { field.left() + 3.0 };
-            line.draw(painter, left, middle);
-        }
-        let (cursor, selection) = (edit.cursor(), if focused { edit.selection() } else { 0..0 });
-        let clipped = painter.with_clip_rect(field.intersect(painter.clip_rect()));
-        let line = self.text.line(&clipped, edit.text(), style, f32::INFINITY, None);
-        // Right-to-left input sits at the right edge, as in any Arabic field.
-        let at_right = line.rtl || ink.is_mirrored();
-        let mut left = if at_right { field.right() - 2.0 - line.width } else { field.left() + 1.0 };
-        let caret = line.caret(cursor);
-        // Scroll text that is wider than the field so the caret stays visible.
-        left += (field.left() + 1.0 - (left + caret)).max(0.0);
-        left -= (left + caret - (field.right() - 2.0)).max(0.0);
-
-        for (from, to) in line.spans(&selection) {
-            let area =
-                Rect::from_x_y_ranges(left + from..=left + to, middle - size * 0.7..=middle + size * 0.7);
-            clipped.rect_filled(area, 2, self.theme.accent.gamma_multiply(0.35));
-        }
-        line.draw(&clipped, left, middle);
-
-        // Solid just after typing, then blinking. A pinned window may be
-        // visible while typing goes elsewhere.
-        let in_front = ui.input(|i| i.viewport().focused != Some(false));
-        let since_input = ui.input(|i| i.time - i.events.last().map_or(i.time - i.time % 1.06, |_| i.time));
-        let caret_x = left + caret;
-        if focused && in_front && since_input % 1.06 < 0.53 {
-            let bar = Rect::from_center_size(pos2(caret_x, middle), vec2(1.6, size * 1.15));
-            clipped.rect_filled(bar, 1, self.theme.accent);
-        }
-        if in_front {
-            ui.ctx().request_repaint_after(Duration::from_millis(530));
-        }
-
-        let response = ui.interact(field, ui.scope_id().with(("field", is_path)), Sense::click_and_drag());
-        if response.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
-        }
-        if !focused {
-            return response.clicked();
-        }
-        if let Some(pointer) = response.interact_pointer_pos() {
-            let at = line.hit(pointer.x - left);
-            if response.double_clicked() {
-                edit.select_all();
-            } else if response.drag_started() || response.clicked() {
-                edit.move_to(at, false);
-            } else if response.dragged() {
-                edit.move_to(at, true);
-            }
-        }
-        let cursor_rect = Rect::from_center_size(pos2(caret_x, middle), vec2(1.0, 24.0));
-        ui.ctx().output_mut(|o| {
-            o.ime = Some(egui::output::IMEOutput {
-                purpose: egui::IMEPurpose::Normal,
-                rect: field,
-                cursor_rect,
-                should_interrupt_composition: false,
-            });
-        });
-        false
+        let color = if is_path && !focused { self.theme.muted } else { self.theme.text };
+        let id = ui.scope_id().with(("field", is_path));
+        let look = Look { size, color, hint, focused, secret: false, id };
+        text_field(&mut self.text, &self.theme, ui, ink, field, edit, &look)
     }
 
     /// Where to search, and the filters.
@@ -546,7 +487,7 @@ impl Launcher {
         self.write_centered(ink, rect, 13.0, &detail, Style::new(13.0, self.theme.muted));
     }
 
-    fn write_centered(&mut self, ink: &Ink, rect: Rect, y: f32, text: &str, style: Style) {
+    pub(crate) fn write_centered(&mut self, ink: &Ink, rect: Rect, y: f32, text: &str, style: Style) {
         let space = rect.width() - 2.0 * theme::PADDING;
         let at = rect.center() + vec2(0.0, y);
         self.text.write(ink, at, Side::Middle, &sanitize(&tr(text)), style, space, None);
@@ -617,7 +558,7 @@ impl Launcher {
         }
     }
 
-    fn draw_confirm(&mut self, ui: &Ui, ink: &Ink, rect: Rect) {
+    pub(crate) fn draw_confirm(&mut self, ui: &Ui, ink: &Ink, rect: Rect) {
         let Some(confirm) = &self.confirm else { return };
         let (question, accept) = (confirm.question.clone(), confirm.accept);
         let has_detail = !question.detail.is_empty();
@@ -658,10 +599,13 @@ impl Launcher {
             }
             own.push(if row.more.is_empty() { ("Esc", "Close") } else { ("Tab", "Options") });
         }
+        let page_keys = self.page_keys();
         let keys: &[(&str, &str)] = if self.confirm.is_some() {
             &[("Tab", "Switch"), ("Enter", "Choose"), ("Esc", "Cancel")]
         } else if self.menu.is_some() {
             &[("Enter", "Choose"), ("Esc", "Back")]
+        } else if self.page() != Page::Search {
+            &page_keys
         } else if self.settings.as_ref().is_some_and(|page| page.captures) {
             &[("Esc", "Cancel")]
         } else if self.settings.is_some() {
@@ -712,6 +656,8 @@ impl Launcher {
             (self.theme.accent, notice.clone())
         } else if let Some(tip) = self.tip {
             (self.theme.faint, tip.to_owned())
+        } else if let Some(status) = self.page_status() {
+            (self.theme.accent, status)
         } else if let Some(status) = self.tool_status() {
             (self.theme.accent, status)
         } else if let Some(status) = self.folder_status() {
@@ -782,6 +728,105 @@ impl Launcher {
             }
         }
     }
+}
+
+/// How a text field looks right now.
+pub(crate) struct Look<'a> {
+    pub size: f32,
+    pub color: Color32,
+    pub hint: &'a str,
+    pub focused: bool,
+    /// Show dots instead of letters.
+    pub secret: bool,
+    pub id: egui::Id,
+}
+
+/// A text field; true when it was clicked without having the focus.
+pub(crate) fn text_field(
+    text: &mut TextEngine,
+    theme: &Theme,
+    ui: &Ui,
+    ink: &Ink,
+    field: Rect,
+    edit: &mut Edit,
+    look: &Look<'_>,
+) -> bool {
+    // Text has its own direction, so from here on places are real ones.
+    let field = ink.rect(field);
+    let painter = &ink.painter;
+    let middle = field.center().y;
+    let (size, focused) = (look.size, look.focused);
+    let style = Style::new(size, look.color);
+    if edit.text().is_empty() {
+        // Same path as typed text, so both share a baseline.
+        let style = Style::new(size, theme.faint);
+        let line = text.line(painter, &tr(look.hint), style, field.width() - 6.0, None);
+        let left = if ink.is_mirrored() { field.right() - 4.0 - line.width } else { field.left() + 3.0 };
+        line.draw(painter, left, middle);
+    }
+    let dots = look.secret.then(|| edit.masked());
+    let shown = dots.as_ref().unwrap_or(edit);
+    let (cursor, selection) = (shown.cursor(), if focused { shown.selection() } else { 0..0 });
+    let clipped = painter.with_clip_rect(field.intersect(painter.clip_rect()));
+    let line = text.line(&clipped, shown.text(), style, f32::INFINITY, None);
+    // Right-to-left input sits at the right edge, as in any Arabic field.
+    let at_right = line.rtl || ink.is_mirrored();
+    let mut left = if at_right { field.right() - 2.0 - line.width } else { field.left() + 1.0 };
+    let caret = line.caret(cursor);
+    if focused {
+        // Scroll text that is wider than the field so the caret stays visible.
+        left += (field.left() + 1.0 - (left + caret)).max(0.0);
+        left -= (left + caret - (field.right() - 2.0)).max(0.0);
+    }
+
+    for (from, to) in line.spans(&selection) {
+        let area = Rect::from_x_y_ranges(left + from..=left + to, middle - size * 0.7..=middle + size * 0.7);
+        clipped.rect_filled(area, 2, theme.accent.gamma_multiply(0.35));
+    }
+    line.draw(&clipped, left, middle);
+
+    // Solid just after typing, then blinking. A window that stays open may be
+    // visible while typing goes elsewhere.
+    let in_front = ui.input(|i| i.viewport().focused != Some(false));
+    let since_input = ui.input(|i| i.time - i.events.last().map_or(i.time - i.time % 1.06, |_| i.time));
+    let caret_x = left + caret;
+    if focused && in_front && since_input % 1.06 < 0.53 {
+        let bar = Rect::from_center_size(pos2(caret_x, middle), vec2(1.6, size * 1.15));
+        clipped.rect_filled(bar, 1, theme.accent);
+    }
+    if focused && in_front {
+        ui.ctx().request_repaint_after(Duration::from_millis(530));
+    }
+
+    let area = field.intersect(painter.clip_rect());
+    let response = ui.interact(area, look.id, Sense::click_and_drag());
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+    }
+    if !focused {
+        return response.clicked();
+    }
+    if let Some(pointer) = response.interact_pointer_pos() {
+        let at = line.hit(pointer.x - left);
+        let at = if look.secret { edit.unmasked(at) } else { at };
+        if response.double_clicked() {
+            edit.select_all();
+        } else if response.drag_started() || response.clicked() {
+            edit.move_to(at, false);
+        } else if response.dragged() {
+            edit.move_to(at, true);
+        }
+    }
+    let cursor_rect = Rect::from_center_size(pos2(caret_x, middle), vec2(1.0, 24.0));
+    ui.ctx().output_mut(|o| {
+        o.ime = Some(egui::output::IMEOutput {
+            purpose: egui::IMEPurpose::Normal,
+            rect: field,
+            cursor_rect,
+            should_interrupt_composition: false,
+        });
+    });
+    false
 }
 
 /// Text as displayed, with highlight positions shifted to match.
@@ -881,7 +926,7 @@ fn draw_icon(painter: &Painter, rect: Rect, item: &Item, theme: &Theme) {
 }
 
 /// Black on white whatever the theme, as scanners expect.
-fn draw_picture(painter: &Painter, rect: Rect, picture: &Picture) {
+pub(crate) fn draw_picture(painter: &Painter, rect: Rect, picture: &Picture) {
     painter.rect_filled(rect, 8, Color32::WHITE);
     let module = rect.width() / picture.size as f32;
     for (y, line) in picture.dark.chunks(picture.size).enumerate() {

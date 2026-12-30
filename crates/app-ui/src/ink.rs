@@ -33,6 +33,11 @@ pub enum Symbol {
     Pin,
     Gear,
     Back,
+    Up,
+    Down,
+    #[cfg_attr(not(feature = "tool-pdf"), allow(dead_code))]
+    Turn,
+    Plus,
 }
 
 impl Ink {
@@ -113,6 +118,27 @@ impl Ink {
                     let (sin, cos) = (tooth as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
                     line(p(cos * 4.6, sin * 4.6), p(cos * 7.0, sin * 7.0));
                 }
+            }
+            Symbol::Up | Symbol::Down => {
+                let y = if symbol == Symbol::Up { 1.0 } else { -1.0 };
+                line(p(-4.0, 2.0 * y), p(0.0, -2.0 * y));
+                line(p(0.0, -2.0 * y), p(4.0, 2.0 * y));
+            }
+            Symbol::Plus => {
+                line(p(-4.5, 0.0), p(4.5, 0.0));
+                line(p(0.0, -4.5), p(0.0, 4.5));
+            }
+            Symbol::Turn => {
+                // Clockwise in every language: it says how the page turns.
+                let arc = (0..=12).map(|step| {
+                    let (sin, cos) = (-0.4 - 4.6 * (1.0 - step as f32 / 12.0)).sin_cos();
+                    p(cos * 5.0, sin * 5.0)
+                });
+                let arc: Vec<Pos2> = arc.collect();
+                let end = arc[12];
+                self.painter.add(Shape::line(arc, stroke));
+                line(end, end + vec2(0.8, -4.0));
+                line(end, end + vec2(-3.8, -0.6));
             }
             Symbol::Back => {
                 line(s(-5.0, 0.0), s(5.0, 0.0));

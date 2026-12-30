@@ -57,7 +57,7 @@ turns it off where the policy is supported.
 
 ## The taskbar button
 
-apex-launch shows a magnifier on the taskbar, a natural replacement for the
+apex-launch shows a golden peak on the taskbar, a natural replacement for the
 hidden search box. Click it to open the launcher, and again to close it. To
 keep its place, right-click it and choose "Pin to taskbar". "Close window"
 there quits apex-launch. To remove the button, right-click the tray icon and

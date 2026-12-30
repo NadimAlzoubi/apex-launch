@@ -1,7 +1,5 @@
 //! `pw`: random passwords from the Windows cryptographic generator.
 
-use windows_sys::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
-
 use super::{Ask, Effect, Output, Row, Tone};
 
 const LOWER: &str = "abcdefghijklmnopqrstuvwxyz";
@@ -13,11 +11,8 @@ const DEFAULT: usize = 20;
 const LENGTHS: std::ops::RangeInclusive<usize> = 4..=128;
 
 fn random_byte() -> Option<u8> {
-    let mut byte = 0;
-    // SAFETY: writes one byte.
-    let status =
-        unsafe { BCryptGenRandom(std::ptr::null_mut(), &mut byte, 1, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
-    (status == 0).then_some(byte)
+    let mut byte = [0];
+    crate::os::random(&mut byte).ok().map(|()| byte[0])
 }
 
 /// Every character is equally likely, and every group occurs at least once.

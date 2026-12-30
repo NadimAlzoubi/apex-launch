@@ -8,11 +8,12 @@
 //! runs after asking the [`Question`] that belongs to it.
 
 mod clean;
+mod desk;
 mod empty;
 mod env;
 mod help;
 mod hosts;
-mod network;
+pub(crate) mod network;
 mod note;
 mod password;
 mod power;
@@ -31,16 +32,16 @@ mod devices;
 mod disk;
 #[cfg(feature = "tool-dupes")]
 mod dupes;
+#[cfg(feature = "tool-img2pdf")]
+pub(crate) mod img2pdf;
 #[cfg(feature = "tool-net-live")]
 mod live;
 #[cfg(feature = "tool-lock")]
 mod lock;
 #[cfg(feature = "tool-scan")]
 mod neighbors;
-#[cfg(feature = "tool-img2pdf")]
-mod pdf;
 #[cfg(feature = "tool-qr")]
-mod qr;
+pub(crate) mod qr;
 #[cfg(feature = "tool-smb")]
 mod smb;
 
@@ -79,6 +80,8 @@ pub struct Environment {
     /// Best indexed files for a name.
     pub find: Find,
     pub notes: Mutex<PathBuf>,
+    /// Where the program keeps its own files.
+    pub data: PathBuf,
 }
 
 pub trait Tool: Send {
@@ -124,6 +127,22 @@ const fn spec(
 
 /// Every tool in this build.
 pub static SPECS: &[Spec] = &[
+    #[cfg(feature = "tool-pdf")]
+    spec("pdf", &[], "pdf merge", "Merge, split, compress, sign and protect PDF files", "PDF", || {
+        Box::new(desk::pdf)
+    }),
+    spec("rename", &["تسمية"], "rename", "Rename many files at once, with undo", "ABC", || {
+        Box::new(desk::rename)
+    }),
+    #[cfg(feature = "tool-phone")]
+    spec(
+        "phone",
+        &["send", "receive", "هاتف", "جوال", "ارسال", "إرسال"],
+        "phone",
+        "Send files to a phone and back, or scan with it",
+        "QR",
+        || Box::new(desk::phone),
+    ),
     spec("port", &["منفذ"], "port 8080", "Which program uses a port", "PORT", || Box::new(network::port)),
     spec("ip", &[], "ip", "Addresses, adapters and gateway of this PC", "IP", || Box::new(network::ip)),
     #[cfg(feature = "tool-net-live")]
@@ -191,7 +210,9 @@ pub static SPECS: &[Spec] = &[
     #[cfg(feature = "tool-qr")]
     spec("qr", &[], "qr https://example.com", "Show text as a QR code", "QR", || Box::new(qr::qr)),
     #[cfg(feature = "tool-img2pdf")]
-    spec("img2pdf", &[], r"img2pdf D:\Scans", "Merge images into one PDF", "PDF", || Box::new(pdf::img2pdf)),
+    spec("img2pdf", &[], r"img2pdf D:\Scans", "Merge images into one PDF", "PDF", || {
+        Box::new(img2pdf::img2pdf)
+    }),
     #[cfg(feature = "tool-disk")]
     spec("disk", &["du"], r"disk D:\", "Free space and largest folders", "DISK", || Box::new(disk::disk)),
     #[cfg(feature = "tool-dupes")]
@@ -276,6 +297,13 @@ pub enum Effect {
         admin: bool,
     },
     Do(Task),
+    /// Open the page for this work, with these files.
+    Work(crate::desk::Job, Vec<PathBuf>),
+    /// Open the page that connects a phone, offering these files.
+    #[cfg(feature = "tool-phone")]
+    Phone(Vec<PathBuf>),
+    /// Give files their old names back.
+    UndoRename,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -513,7 +541,11 @@ fn work(jobs: &Receiver<Job>, env: &Environment, reply: &OnReply, latest: &Atomi
 
 #[cfg(test)]
 pub(crate) fn test_environment(folder: &std::path::Path) -> Environment {
-    Environment { find: Box::new(|_| Vec::new()), notes: Mutex::new(folder.join("notes.txt")) }
+    Environment {
+        find: Box::new(|_| Vec::new()),
+        notes: Mutex::new(folder.join("notes.txt")),
+        data: folder.into(),
+    }
 }
 
 /// Run a tool once, as the worker would.

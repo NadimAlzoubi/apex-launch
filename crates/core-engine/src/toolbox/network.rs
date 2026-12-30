@@ -178,10 +178,13 @@ pub fn port(ask: &Ask) -> Output {
     )
 }
 
-pub(super) struct Adapter {
+pub(crate) struct Adapter {
     pub name: String,
     pub description: String,
     pub mac: Vec<u8>,
+    /// The number Windows has for cable, Wi-Fi, tunnel and so on.
+    #[cfg(feature = "tool-phone")]
+    pub kind: u32,
     /// With the length of the network part.
     pub addresses: Vec<(IpAddr, u8)>,
     pub gateways: Vec<IpAddr>,
@@ -210,7 +213,7 @@ unsafe fn ip_of(address: &SOCKET_ADDRESS) -> Option<IpAddr> {
 }
 
 /// Connected adapters, the one with the way out first.
-pub(super) fn adapters() -> Vec<Adapter> {
+pub(crate) fn adapters() -> Vec<Adapter> {
     let flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST;
     // SAFETY: buffer and size match.
     let read = |buffer: *mut c_void, size: &mut u32| unsafe {
@@ -245,6 +248,8 @@ pub(super) fn adapters() -> Vec<Adapter> {
                 name: os::from_pointer(adapter.FriendlyName),
                 description: os::from_pointer(adapter.Description),
                 mac: adapter.PhysicalAddress[..length].to_vec(),
+                #[cfg(feature = "tool-phone")]
+                kind: adapter.IfType,
                 addresses: list!(adapter.FirstUnicastAddress, a =>
                     ip_of(&a.Address).map(|ip| (ip, a.OnLinkPrefixLength))),
                 gateways: list!(adapter.FirstGatewayAddress, a => ip_of(&a.Address)),

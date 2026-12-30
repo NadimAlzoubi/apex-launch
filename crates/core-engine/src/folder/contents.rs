@@ -290,6 +290,12 @@ pub fn preview(path: &str, kind: Kind, limit: usize, cancelled: &dyn Fn() -> boo
     (!text.trim().is_empty()).then_some(text)
 }
 
+/// The whole text of a PDF file.
+#[cfg(feature = "tool-pdf")]
+pub(crate) fn pdf_text(data: &[u8]) -> Option<String> {
+    pdf::text(data, usize::MAX, &|| false).filter(|t| !t.trim().is_empty())
+}
+
 /// False for a file that is only in the cloud and would be downloaded first.
 pub fn is_available(metadata: &std::fs::Metadata) -> bool {
     is_local(metadata)
