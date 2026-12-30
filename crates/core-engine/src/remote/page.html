@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="{{lang}}" dir="{{dir}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0f1014">
+<title>apex-launch</title>
+<style>
+:root{color-scheme:dark;--bg:#0f1014;--card:#1b1d25;--text:#edeef3;--muted:#9a9dac;--line:#30323d;--accent:#8a98ff;--soft:#2a2f52;--bad:#ff8a7a}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;background:var(--bg);color:var(--text);font:16px/1.4 system-ui,"Segoe UI",Tahoma,sans-serif;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#app{position:fixed;inset:0 0 auto 0;height:100%;display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)}
+#stage{flex:1;min-height:0;position:relative;overflow:hidden;touch-action:none;direction:ltr}
+#view{position:absolute;left:0;top:0;transform-origin:0 0;background:#000}
+#pointer{position:absolute;left:0;top:0;width:20px;height:20px;pointer-events:none;filter:drop-shadow(0 1px 1px #000)}
+#ring{position:absolute;width:56px;height:56px;margin:-28px;border:3px solid var(--accent);border-radius:50%;pointer-events:none}
+#note{position:absolute;top:10px;left:50%;transform:translateX(-50%);width:max-content;max-width:92%;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px 14px;font-size:14px;text-align:center;direction:{{dir}}}
+#off{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center;background:var(--bg);direction:{{dir}}}
+#off p{margin:0;max-width:22em}
+button{font:inherit;color:inherit;background:none;border:0;border-radius:10px;min-height:44px;min-width:44px;padding:6px 10px;cursor:pointer;touch-action:manipulation}
+button:focus-visible{outline:2px solid var(--accent)}
+#bar{display:flex;background:var(--card);border-top:1px solid var(--line);padding:2px 4px calc(2px + env(safe-area-inset-bottom))}
+#bar button{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;gap:1px;font-size:11px;color:var(--muted);padding:6px 1px 4px;white-space:nowrap}
+#bar button[aria-pressed=true]{color:var(--accent)}
+#bar svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#keys{background:var(--card);border-top:1px solid var(--line);max-height:46%;overflow-y:auto;padding:6px;direction:ltr}
+.line{display:flex;gap:5px;overflow-x:auto;scrollbar-width:none;margin-bottom:5px}
+.line::-webkit-scrollbar{display:none}
+.line button{flex:1 0 auto;background:#262934;font-size:14px;min-width:44px;white-space:nowrap}
+.line button:active{background:var(--soft)}
+.line button[aria-pressed=true]{background:var(--accent);color:#14151a;font-weight:600}
+#sheet{position:absolute;inset:0;z-index:2;background:rgba(0,0,0,.55);display:flex;align-items:flex-end}
+#list{width:100%;max-height:82%;overflow-y:auto;background:var(--card);border-radius:18px 18px 0 0;padding:14px 12px calc(16px + env(safe-area-inset-bottom))}
+#list h2{font-size:14px;color:var(--muted);font-weight:600;margin:6px 6px 8px}
+.item{display:flex;align-items:center;border-radius:12px;margin-bottom:4px;background:#232631}
+.item.on{background:var(--soft)}
+.item>button:first-child{flex:1;min-width:0;text-align:start;padding:9px 12px}
+.item b{display:block;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;unicode-bidi:plaintext;text-align:start}
+.item small{color:var(--muted)}
+.seg{display:flex;gap:6px;margin-bottom:12px}
+.seg button{flex:1;background:#232631}
+.seg button[aria-pressed=true]{background:var(--soft);color:var(--accent);font-weight:600}
+.main{background:var(--accent);color:#14151a;font-weight:600;padding:10px 20px}
+#type{position:absolute;bottom:0;left:0;width:1px;height:1px;opacity:.01;border:0;padding:0;font-size:16px;resize:none}
+#clip{user-select:text;-webkit-user-select:text;white-space:pre-wrap;overflow-wrap:anywhere;background:#232631;border-radius:12px;padding:12px;max-height:40vh;overflow-y:auto;margin-bottom:10px}
+</style>
+</head>
+<body>
+<div id="app">
+<div id="stage">
+<canvas id="view" width="16" height="9"></canvas>
+<svg id="pointer" viewBox="0 0 20 20" hidden><path d="M2 1l13 11-6 .6L6 18z" fill="#fff" stroke="#000" stroke-width="1.3"/></svg>
+<div id="ring" hidden></div>
+<div id="note" role="status" hidden></div>
+<div id="off" hidden><p id="why"></p><button id="again" class="main"></button></div>
+</div>
+<div id="keys" hidden></div>
+<div id="bar">
+<button id="bWindows"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="13" height="10" rx="2"/><path d="M8 18h11a2 2 0 0 0 2-2V9"/></svg><span></span></button>
+<button id="bMode" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="5"/><path d="M12 7v3"/></svg><span></span></button>
+<button id="bType" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg><span></span></button>
+<button id="bKeys" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M9 6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3z"/></svg><span></span></button>
+<button id="bFull"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span></span></button>
+<button id="bMore"><svg viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/></svg><span></span></button>
+</div>
+<div id="sheet" hidden><div id="list" role="dialog" aria-modal="true"></div></div>
+<textarea id="type" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-hidden="true" tabindex="-1"></textarea>
+</div>
+<script>
+"use strict";
+const T={en:{windows:"Windows",touch:"Touch",mouse:"Mouse",type:"Keyboard",keys:"Keys",full:"Full screen",fit:"Fit",more:"More",whole:"Whole screen",screen:n=>"Screen "+n,screens:"Screen",open:"Open windows",none:"No windows are open.",close:"Close",min:"Minimize",size:"Large or small",quality:"Picture",fast:"Fast",mid:"Balanced",sharp:"Sharp",files:"Files, scanner and text",how:"How it works",touchHow:["Tap: click","Two taps: double click","Hold, then let go: right click","Hold, then move: drag","One finger: scroll","Two fingers: move and enlarge the picture"],mouseHow:["One finger: move the pointer","Tap: click","Two-finger tap: right click","Hold, then move: drag","Two fingers: scroll, or enlarge the picture"],lost:"The connection was lost.",denied:"The computer does not show its screen. Type “remote” there and scan the code again.",again:"Connect again",wait:"Connecting…",locked:"The computer is locked, or Windows is asking an administrator. This can only be answered there.",admin:"This program runs as administrator. To control it, start apex-launch as administrator too.",minimized:"The window is minimized. Choose it again.",gone:"The window was closed.",copyFrom:"Copy to the phone",copied:"Copied on the computer",nothing:"Nothing is selected on the computer.",copy:"Copy",done:"Copied",start:"Start",copyKey:"Copy",paste:"Paste",cut:"Cut",undo:"Undo",all:"Select all",save:"Save",find:"Find",swap:"Next window",desk:"Desktop",tasks:"Task manager",quit:"Close program",shot:"Print screen"},
+ar:{windows:"النوافذ",touch:"لمس",mouse:"ماوس",type:"الكتابة",keys:"المفاتيح",full:"ملء الشاشة",fit:"ملاءمة",more:"المزيد",whole:"الشاشة كاملة",screen:n=>"الشاشة "+n,screens:"الشاشة",open:"النوافذ المفتوحة",none:"لا توجد نوافذ مفتوحة.",close:"إغلاق",min:"تصغير",size:"تكبير أو استعادة",quality:"الصورة",fast:"أسرع",mid:"متوازنة",sharp:"أوضح",files:"الملفات والماسح والنص",how:"طريقة التحكم",touchHow:["لمسة: نقرة","لمستان: نقرة مزدوجة","ضغطة مطوّلة ثم رفع: زر أيمن","ضغطة مطوّلة ثم تحريك: سحب","إصبع واحد: تمرير","إصبعان: تحريك الصورة وتكبيرها"],mouseHow:["إصبع واحد: تحريك المؤشر","لمسة: نقرة","لمسة بإصبعين: زر أيمن","ضغطة مطوّلة ثم تحريك: سحب","إصبعان: تمرير، أو تكبير الصورة"],lost:"انقطع الاتصال.",denied:"الكمبيوتر لا يعرض شاشته الآن. اكتب «شاشة» في البرنامج على الكمبيوتر وصوّر الرمز من جديد.",again:"اتصال من جديد",wait:"جارٍ الاتصال…",locked:"الكمبيوتر مقفل، أو يطلب Windows إذن المسؤول. لا يمكن الرد على ذلك إلا من الكمبيوتر.",admin:"هذا البرنامج يعمل كمسؤول. للتحكم به شغّل apex-launch كمسؤول أيضًا.",minimized:"النافذة مصغّرة، اخترها من جديد.",gone:"أُغلقت النافذة.",copyFrom:"نسخ المحدد إلى الهاتف",copied:"نُسخ من الكمبيوتر",nothing:"لا يوجد نص محدد على الكمبيوتر.",copy:"نسخ",done:"نُسخ",start:"ابدأ",copyKey:"نسخ",paste:"لصق",cut:"قص",undo:"تراجع",all:"تحديد الكل",save:"حفظ",find:"بحث",swap:"النافذة التالية",desk:"سطح المكتب",tasks:"مدير المهام",quit:"إغلاق البرنامج",shot:"تصوير الشاشة"}}[document.documentElement.lang];
+const $=id=>document.getElementById(id),el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e};
+const stage=$("stage"),view=$("view"),g=view.getContext("2d",{alpha:false});
+const store={get(k,d){try{return localStorage.getItem(k)??d}catch{return d}},set(k,v){try{localStorage.setItem(k,v)}catch{}}};
+const label=(id,t)=>$(id).lastElementChild.textContent=t;
+label("bWindows",T.windows);label("bType",T.type);label("bKeys",T.keys);label("bMore",T.more);$("again").textContent=T.again;
+
+// --- the connection
+let ws=null,targets=[],alive=0,isDenied=false,chain=Promise.resolve();
+const say=t=>{if(ws&&ws.readyState===1)ws.send(t)};
+function note(t){$("note").textContent=t;$("note").hidden=!t;clearTimeout(note.t);note.t=0}
+function flash(t){note(t);note.t=setTimeout(()=>{note.t=0;note("")},3000)}
+function connect(){
+  clearTimeout(connect.t);$("off").hidden=false;$("why").textContent=T.wait;$("again").hidden=true;
+  const s=ws=new WebSocket(`ws://${location.host}${location.pathname.replace(/[^/]*$/,"")}live`);s.binaryType="arraybuffer";
+  let opened=false;
+  s.onopen=()=>{opened=true;alive=Date.now();$("off").hidden=true;connect.n=0;s.send("q "+quality)};
+  s.onmessage=e=>{if(s!==ws)return;if(typeof e.data==="string")news(JSON.parse(e.data));else{const d=new DataView(e.data);if(d.getUint8(0)===2)point(d);else chain=chain.then(()=>picture(d,s)).catch(()=>{})}};
+  s.onclose=async()=>{if(s!==ws)return;release();$("off").hidden=false;$("why").textContent=T.lost;$("again").hidden=false;
+    // Refused, or just a short loss?
+    try{const r=await fetch("state",{cache:"no-store"});const j=await r.json();if(!j.screen){$("why").textContent=T.denied;return}}catch{}
+    if(!document.hidden&&(connect.n=(connect.n||0)+1)<6)connect.t=setTimeout(connect,opened?400:1500)};
+}
+$("again").onclick=()=>{connect.n=0;connect()};
+setInterval(()=>say("."),10000);
+addEventListener("visibilitychange",()=>{if(document.hidden)release();else if(!ws||ws.readyState>1){connect.n=0;connect()}});
+function news(m){
+  if(m.targets){targets=m.targets;if(sheetKind==="windows")windows()}
+  if("note"in m)m.note==="gone"?flash(T.gone):(m.note||!note.t)&&note(T[m.note]||"");
+  if("copied"in m)m.copied?copied(m.copied):flash(T.nothing);
+}
+
+// --- the picture
+let W=16,H=9,z=1,ox=0,oy=0,fit=1,cursor=null;
+async function picture(d,s){
+  const id=d.getUint32(1),w=d.getUint16(5),h=d.getUint16(7),n=d.getUint16(9);let at=11;const all=[];
+  for(let i=0;i<n;i++){const x=d.getUint16(at),y=d.getUint16(at+2),l=d.getUint32(at+8);at+=12;const b=new Blob([new Uint8Array(d.buffer,at,l)],{type:"image/jpeg"});at+=l;all.push(decode(b).then(p=>[p,x,y]))}
+  const parts=await Promise.all(all);
+  if(w!==W||h!==H){const changed=Math.abs(w/h-W/H)>.01;view.width=W=w;view.height=H=h;if(changed){z=1;ox=oy=0}layout()}
+  for(const[p,x,y]of parts){if(p){g.drawImage(p,x,y);p.close&&p.close()}}
+  if(s===ws)say("f "+id);
+}
+function decode(b){
+  if(self.createImageBitmap)return createImageBitmap(b).catch(()=>null);
+  return new Promise(ok=>{const u=URL.createObjectURL(b),i=new Image();i.onload=()=>{URL.revokeObjectURL(u);ok(i)};i.onerror=()=>ok(null);i.src=u});
+}
+function layout(){
+  const b=stage.getBoundingClientRect();fit=Math.min(b.width/W,b.height/H);
+  const k=fit*z,w=W*k,h=H*k,hold=(o,size,room)=>size<=room?(room-size)/2:Math.min(0,Math.max(room-size,o));
+  ox=hold(ox,w,b.width);oy=hold(oy,h,b.height);
+  view.style.transform=`translate(${ox}px,${oy}px) scale(${k})`;
+  view.style.imageRendering=k*(devicePixelRatio||1)>3?"pixelated":"auto";
+  if(cursor){$("pointer").hidden=false;$("pointer").style.transform=`translate(${ox+cursor[0]*w-2}px,${oy+cursor[1]*h-1}px)`}else $("pointer").hidden=true;
+  label("bFull",z>1.01||isFull()?T.fit:T.full);
+}
+function point(d){
+  cursor=d.getUint8(1)?[d.getUint16(2)/65535,d.getUint16(4)/65535]:null;
+  if(mode==="mouse"&&cursor&&z>1)follow(cursor,40);
+  layout();
+}
+function follow([x,y],edge){
+  const b=stage.getBoundingClientRect(),k=fit*z,px=ox+x*W*k,py=oy+y*H*k;
+  if(px<edge)ox+=edge-px;if(px>b.width-edge)ox-=px-b.width+edge;
+  if(py<edge)oy+=edge-py;if(py>b.height-edge)oy-=py-b.height+edge;
+}
+function zoom(to,cx,cy){to=Math.min(12,Math.max(1,to));const r=to/z;ox=cx-(cx-ox)*r;oy=cy-(cy-oy)*r;z=to}
+const vv=self.visualViewport;
+function room(){if(vv)$("app").style.height=vv.height+"px";scrollTo(0,0);if(lastTap&&document.activeElement===$("type")){layout();follow(lastTap,50)}layout()}
+if(vv){vv.onresize=room;vv.onscroll=room}addEventListener("resize",room);
+
+// --- touch
+let mode=store.get("mode","touch"),fingers=new Map,one=null,two=null,lastTap=null,tapTime=0,fling=0,quality=+store.get("quality",1);
+const part=v=>Math.round(Math.min(1,Math.max(0,v))*65535);
+const local=e=>{const b=stage.getBoundingClientRect();return{x:e.clientX-b.left,y:e.clientY-b.top}};
+const spot=p=>[(p.x-ox)/(W*fit*z),(p.y-oy)/(H*fit*z)];
+const code=([x,y])=>part(x)+" "+part(y);
+// At most one move per picture of the phone.
+let pending={},ticking=false;
+function later(name,value,join){pending[name]=pending[name]&&join?join(pending[name],value):value;if(!ticking){ticking=true;requestAnimationFrame(flush)}}
+function flush(){
+  ticking=false;const p=pending;pending={};
+  if(p.at)say("p "+code(p.at));
+  if(p.by){const x=Math.trunc(p.by[0]),y=Math.trunc(p.by[1]);if(x||y)say(`r ${x} ${y}`);pending.by=[p.by[0]-x,p.by[1]-y]}
+  if(p.roll){const x=Math.trunc(p.roll[0]/30)*30,y=Math.trunc(p.roll[1]/30)*30;if(x||y)say(`w ${x} ${y}`);pending.roll=[p.roll[0]-x,p.roll[1]-y]}
+}
+const add=(a,b)=>[a[0]+b[0],a[1]+b[1]];
+// One finger's way across the phone moves the page about as far.
+const roll=(dx,dy)=>{const k=1.8/(fit*z)*(innerWidth<700?.9:1.1);later("roll",[-dx*k,-dy*k],add)};
+function click(where,button,times=1){
+  const m=latched();if(m)say("h "+m);
+  say(`c ${where} ${button} ${times}`);
+  if(m){say("h ");unlatch()}
+}
+function ring(p){const r=$("ring");r.hidden=!p;if(p){r.style.left=p.x+"px";r.style.top=p.y+"px"}}
+const buzz=n=>{try{navigator.vibrate&&navigator.vibrate(n)}catch{}};
+stage.onpointerdown=e=>{
+  if(e.target.closest("#off"))return;
+  e.preventDefault();try{stage.setPointerCapture(e.pointerId)}catch{}
+  cancelAnimationFrame(fling);const p=local(e);fingers.set(e.pointerId,p);
+  if(fingers.size===1){
+    one={from:p,last:p,time:e.timeStamp,moved:false,held:false,dragging:false,speed:[0,0],right:e.button===2};
+    one.timer=setTimeout(()=>{if(one&&!one.moved){one.held=true;buzz(25);ring(one.last)}},420);
+  }else if(fingers.size===2){
+    letGo();const[a,b]=[...fingers.values()];
+    two={d:Math.hypot(a.x-b.x,a.y-b.y),c:{x:(a.x+b.x)/2,y:(a.y+b.y)/2},time:e.timeStamp,kind:"",z,moved:0};two.d0=two.d;two.c0=two.c;
+  }else{two=null;letGo()}
+};
+function letGo(){if(!one)return;clearTimeout(one.timer);ring();if(one.dragging){flush();say("u l");unhold()}one=null}
+function unhold(){if(latched()){say("h ");unlatch()}}
+stage.onpointermove=e=>{
+  if(!fingers.has(e.pointerId))return;
+  const p=local(e);fingers.set(e.pointerId,p);
+  if(one&&fingers.size===1){
+    const dx=p.x-one.last.x,dy=p.y-one.last.y;
+    if(!one.moved){if(Math.hypot(p.x-one.from.x,p.y-one.from.y)<(one.held?6:9))return;
+      one.moved=true;clearTimeout(one.timer);ring();
+      if(one.held){one.dragging=true;const m=latched();if(m)say("h "+m);if(mode==="touch")say("p "+code(spot(one.from)));say("d l")}
+      else if(mode==="touch")say("p "+code(spot(one.from)));
+    }
+    if(mode==="mouse"){const v=Math.hypot(dx,dy),k=(v>14?2.6:v>5?1.8:1.1)/Math.max(fit*z,.35)*.75;later("by",[dx*k,dy*k],add)}
+    else if(one.dragging)later("at",spot(p));
+    else{roll(dx,dy);const t=Math.max(1,e.timeStamp-(one.at||one.time));one.speed=[one.speed[0]*.6+dx/t*.4,one.speed[1]*.6+dy/t*.4];one.at=e.timeStamp}
+    one.last=p;
+  }else if(two&&fingers.size===2){
+    const[a,b]=[...fingers.values()],d=Math.hypot(a.x-b.x,a.y-b.y),c={x:(a.x+b.x)/2,y:(a.y+b.y)/2};
+    two.moved=Math.max(two.moved,Math.abs(d-two.d0),Math.hypot(c.x-two.c0.x,c.y-two.c0.y));
+    if(!two.kind&&two.moved>10)two.kind=mode==="touch"||Math.abs(d-two.d0)>Math.hypot(c.x-two.c0.x,c.y-two.c0.y)?"zoom":"roll";
+    if(two.kind==="zoom"){ox+=c.x-two.c.x;oy+=c.y-two.c.y;zoom(z*d/two.d,c.x,c.y);layout()}
+    else if(two.kind==="roll")roll(c.x-two.c.x,c.y-two.c.y);
+    two.d=d;two.c=c;
+  }
+};
+stage.onpointerup=stage.onpointercancel=e=>{
+  if(!fingers.delete(e.pointerId))return;
+  const isUp=e.type==="pointerup";
+  if(two&&fingers.size<2){
+    if(isUp&&!two.kind&&e.timeStamp-two.time<350)click(mode==="mouse"?"- -":code(spot(two.c0)),"r");
+    two=null;return;
+  }
+  if(!one)return;
+  const o=one;
+  if(o.dragging||!isUp){letGo();return}
+  clearTimeout(o.timer);ring();one=null;
+  if(!o.moved){
+    const where=spot(o.from);if(mode==="touch"&&(where[0]<0||where[0]>1||where[1]<0||where[1]>1))return;
+    // The second tap goes exactly where the first one was.
+    const again=e.timeStamp-tapTime<420&&lastTap&&Math.hypot((where[0]-lastTap[0])*W*fit*z,(where[1]-lastTap[1])*H*fit*z)<28;
+    const to=again?lastTap:where;lastTap=to;tapTime=again?0:e.timeStamp;
+    click(mode==="mouse"?"- -":code(to),o.held||o.right?"r":"l");
+  }else if(mode==="touch"&&e.timeStamp-(o.at||0)<60){
+    let[vx,vy]=o.speed,t=performance.now();
+    const go=n=>{const dt=Math.min(40,n-t);t=n;roll(vx*dt,vy*dt);const f=Math.pow(.996,dt);vx*=f;vy*=f;if(Math.hypot(vx,vy)>.06)fling=requestAnimationFrame(go)};
+    if(Math.hypot(vx,vy)>.3)fling=requestAnimationFrame(go);
+  }
+};
+stage.oncontextmenu=e=>e.preventDefault();
+stage.addEventListener("wheel",e=>{e.preventDefault();later("roll",[e.deltaX,e.deltaY],add)},{passive:false});
+document.addEventListener("gesturestart",e=>e.preventDefault());
+function release(){fingers.clear();two=null;letGo();cancelAnimationFrame(fling)}
+
+// --- typing: whatever the phone's keyboard does to the text is repeated there
+const type=$("type"),EMPTY="  ".repeat(20);let before=EMPTY,composing=false;
+function fresh(){type.value=before=EMPTY;try{type.setSelectionRange(EMPTY.length,EMPTY.length)}catch{}}
+type.oncompositionstart=()=>composing=true;type.oncompositionend=()=>composing=false;
+type.oninput=()=>{
+  const now=type.value,a=[...before],b=[...now];let same=0;while(same<a.length&&same<b.length&&a[same]===b[same])same++;
+  const gone=a.length-same,more=b.slice(same).join("");before=now;
+  for(let i=0;i<Math.min(gone,60);i++)say("k backspace");
+  if(more){const m=latched();if(m&&/^[a-z0-9]$/i.test(more)){say("k "+m+"+"+more.toLowerCase());unlatch()}else say("t "+more)}
+  clearTimeout(type.t);type.t=setTimeout(()=>{if(!composing)fresh()},now.length<8?0:1500);
+};
+const named={Escape:"escape",Tab:"tab",ArrowLeft:"left",ArrowRight:"right",ArrowUp:"up",ArrowDown:"down",Delete:"delete",Home:"home",End:"end",PageUp:"pageup",PageDown:"pagedown"};
+type.onkeydown=e=>{if(named[e.key]){e.preventDefault();stroke(named[e.key])}else if((e.ctrlKey||e.altKey)&&/^[a-z0-9]$/i.test(e.key)){e.preventDefault();say("k "+(e.ctrlKey?"ctrl+":"")+(e.altKey?"alt+":"")+(e.shiftKey?"shift+":"")+e.key.toLowerCase())}};
+type.onfocus=()=>{fresh();$("bType").setAttribute("aria-pressed",true)};type.onblur=()=>$("bType").setAttribute("aria-pressed",false);
+// Buttons leave the keyboard of the phone open.
+for(const id of["bType","keys"])$(id).addEventListener("pointerdown",e=>{if(e.target.closest("button"))held=document.activeElement===type});
+let held=false;
+$("bType").onclick=()=>{if(held)type.blur();else type.focus({preventScroll:true})};
+
+// --- keys
+const mods=new Set;
+const latched=()=>[...mods].join("+");
+function unlatch(){mods.clear();document.querySelectorAll("[data-mod]").forEach(b=>b.setAttribute("aria-pressed",false))}
+function stroke(k){const m=latched();say("k "+(m?m+"+":"")+k);unlatch()}
+const key=(t,k,again)=>{const b=el("button",{textContent:t});let timer;
+  b.onclick=()=>{if(!b.repeated)stroke(k);b.repeated=false;if(held)type.focus({preventScroll:true})};
+  if(again){b.onpointerdown=()=>{b.repeated=false;timer=setTimeout(function more(){b.repeated=true;stroke(k);timer=setTimeout(more,70)},400)};b.onpointerup=b.onpointerleave=b.onpointercancel=()=>clearTimeout(timer)}
+  return b};
+const mod=(t,k)=>{const b=el("button",{textContent:t});b.dataset.mod=k;b.setAttribute("aria-pressed",false);b.onclick=()=>{mods.has(k)?mods.delete(k):mods.add(k);b.setAttribute("aria-pressed",mods.has(k));if(held)type.focus({preventScroll:true})};return b};
+const row=(...b)=>el("div",{className:"line"},...b);
+$("keys").append(
+  row(key("Esc","escape"),key("Tab","tab"),mod("Ctrl","ctrl"),mod("Alt","alt"),mod("Shift","shift"),mod("Win","win"),key("Del","delete",true)),
+  row(key("←","left",true),key("↑","up",true),key("↓","down",true),key("→","right",true),key("⌫","backspace",true),key("Enter","enter")),
+  row(key(T.copyKey,"ctrl+c"),key(T.paste,"ctrl+v"),key(T.cut,"ctrl+x"),key(T.undo,"ctrl+z"),key(T.all,"ctrl+a"),key(T.save,"ctrl+s"),key(T.find,"ctrl+f")),
+  row(key(T.start,"win"),key(T.swap,"alt+escape"),key(T.desk,"win+d"),key(T.tasks,"ctrl+shift+escape"),key(T.shot,"win+print"),key(T.quit,"alt+f4")),
+  row(key("⏮","previous"),key("⏯","play"),key("⏭","next"),key("🔇","mute"),key("🔉","quieter",true),key("🔊","louder",true)),
+  row(key("Home","home"),key("End","end"),key("PgUp","pageup",true),key("PgDn","pagedown",true),key("Space","space",true),key("Menu","menu")),
+  row(...Array.from({length:12},(_,i)=>key("F"+(i+1),"f"+(i+1)))));
+$("bKeys").onclick=()=>{const k=$("keys");k.hidden=!k.hidden;$("bKeys").setAttribute("aria-pressed",!k.hidden);layout()};
+
+// --- the bar
+function setMode(m){mode=m;store.set("mode",m);$("bMode").setAttribute("aria-pressed",m==="mouse");label("bMode",m==="mouse"?T.mouse:T.touch)}
+$("bMode").onclick=()=>{setMode(mode==="mouse"?"touch":"mouse");flash((mode==="mouse"?T.mouseHow:T.touchHow).slice(0,2).join(" · "))};
+const root=document.documentElement,isFull=()=>!!(document.fullscreenElement||document.webkitFullscreenElement);
+$("bFull").onclick=async()=>{
+  if(z>1.01){z=1;ox=oy=0;layout();return}
+  try{if(isFull()){await(document.exitFullscreen||document.webkitExitFullscreen).call(document)}
+    else if(root.requestFullscreen||root.webkitRequestFullscreen){await(root.requestFullscreen||root.webkitRequestFullscreen).call(root);if(W>H)await screen.orientation.lock("landscape")}
+    else{const b=stage.getBoundingClientRect();zoom(Math.max(b.width/(W*fit),b.height/(H*fit)),b.width/2,b.height/2)}}catch{}
+  layout();
+};
+document.onfullscreenchange=()=>layout();
+let sheetKind="";
+const shut=()=>{$("sheet").hidden=true;sheetKind=""};
+$("sheet").onclick=e=>{if(e.target===$("sheet"))shut()};
+function sheet(kind,...c){sheetKind=kind;$("list").replaceChildren(...c);$("sheet").hidden=false}
+function windows(){
+  const pick=t=>()=>{say("o "+t.id);z=1;ox=oy=0;shut()};
+  const act=(t,what,sign,name)=>{const b=el("button",{textContent:sign,title:name});b.setAttribute("aria-label",name);b.onclick=()=>say(`a ${what} ${t.id}`);return b};
+  const item=(t,title,small)=>{const b=el("button",{onclick:pick(t)},el("b",{textContent:title}));if(small)b.append(el("small",{textContent:small}));const d=el("div",{className:"item"+(t.on?" on":"")},b);if(!t.screen)d.append(act(t,"minimize","–",T.min),act(t,"size","▢",T.size),act(t,"close","✕",T.close));return d};
+  const s=targets.filter(t=>t.screen),w=targets.filter(t=>!t.screen);
+  sheet("windows",el("h2",{textContent:T.screens}),...s.map(t=>item(t,s.length>1?T.screen(t.screen):T.whole)),el("h2",{textContent:T.open}),...(w.length?w.map(t=>item(t,t.title,t.program)):[el("p",{textContent:T.none})]));
+}
+$("bWindows").onclick=()=>{say("l");windows()};
+$("bMore").onclick=function more(){
+  const q=[T.fast,T.mid,T.sharp].map((t,i)=>{const b=el("button",{textContent:t});b.setAttribute("aria-pressed",i===quality);b.onclick=()=>{quality=i;store.set("quality",i);say("q "+i);more()};return b});
+  const wide=(t,f)=>el("div",{className:"item"},el("button",{textContent:t,onclick:f}));
+  const how=(t,l)=>[el("h2",{textContent:T.how+" · "+t}),el("p",{style:"margin:0 6px 12px;line-height:1.8;font-size:15px;white-space:pre-line",textContent:l.join("\n")})];
+  sheet("more",el("h2",{textContent:T.quality}),el("div",{className:"seg"},...q),wide(T.copyFrom,()=>{shut();say("copy")}),wide(T.files,()=>location.href="./"),...how(T.touch,T.touchHow),...how(T.mouse,T.mouseHow));
+};
+function copied(text){
+  const c=el("div",{id:"clip",textContent:text,dir:"auto"}),b=el("button",{className:"main",textContent:T.copy});b.style.width="100%";
+  b.onclick=()=>{const r=document.createRange();r.selectNodeContents(c);const s=getSelection();s.removeAllRanges();s.addRange(r);if(document.execCommand("copy")){b.textContent=T.done;setTimeout(shut,700)}};
+  sheet("copied",el("h2",{textContent:T.copied}),c,b);
+}
+setMode(mode);room();connect();
+</script>
+</body>
+</html>

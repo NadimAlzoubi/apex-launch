@@ -5,7 +5,8 @@ pub mod clipboard;
 pub mod host;
 pub mod icons;
 pub mod shell;
-pub mod switcher;
+
+pub use core_engine::windows::{self as switcher, WindowId, foreground as foreground_window};
 
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
@@ -23,9 +24,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, SendInput,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetWindowRect, ICON_BIG, ICON_SMALL, IsIconic, IsZoomed, LoadIconW,
-    MB_ICONERROR, MB_OK, MessageBoxW, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-    SendMessageW, SetForegroundWindow, SetWindowPos, SystemParametersInfoW, WM_SETICON,
+    GetCursorPos, GetWindowRect, ICON_BIG, ICON_SMALL, IsIconic, IsZoomed, LoadIconW, MB_ICONERROR, MB_OK,
+    MessageBoxW, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
+    SetForegroundWindow, SetWindowPos, SystemParametersInfoW, WM_SETICON,
 };
 
 /// Press and release a key by sending `(virtual key, flags)` pairs.
@@ -116,14 +117,6 @@ pub fn animations_enabled() -> bool {
     // SAFETY: this query writes one BOOL to the pointer.
     let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut enabled).cast(), 0) };
     ok == 0 || enabled != 0
-}
-
-/// Window handle as an integer, so it can cross threads.
-pub type WindowId = isize;
-
-pub fn foreground_window() -> WindowId {
-    // SAFETY: no preconditions.
-    unsafe { GetForegroundWindow() as WindowId }
 }
 
 pub fn is_shown(window: WindowId) -> bool {

@@ -24,6 +24,8 @@ pub enum Field {
     Startup,
     Taskbar,
     Preview,
+    #[cfg(feature = "tool-net-live")]
+    Speed,
     History,
     Clipboard,
     Results,
@@ -85,6 +87,8 @@ pub fn entries(config: &Config) -> Vec<Entry> {
         of(Field::Startup, "Start with Windows", Control::Switch(config.startup)),
         of(Field::Taskbar, "Search button on the taskbar", Control::Switch(config.taskbar_button)),
         of(Field::Preview, "Preview next to the results", Control::Switch(config.preview)),
+        #[cfg(feature = "tool-net-live")]
+        of(Field::Speed, "Network speed at the top", Control::Switch(config.speed_bar)),
         of(Field::History, "Remember searches", Control::Switch(config.search_history)),
         of(
             Field::Clipboard,
@@ -135,6 +139,8 @@ pub fn change(config: &mut Config, field: Field, change: Change) {
         Field::Startup => config.startup = !config.startup,
         Field::Taskbar => config.taskbar_button = !config.taskbar_button,
         Field::Preview => config.preview = !config.preview,
+        #[cfg(feature = "tool-net-live")]
+        Field::Speed => config.speed_bar = !config.speed_bar,
         Field::History => config.search_history = !config.search_history,
         Field::Clipboard => config.clipboard.enabled = !config.clipboard.enabled,
         Field::Results => {

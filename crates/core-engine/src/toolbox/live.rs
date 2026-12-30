@@ -7,8 +7,6 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
-use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows_sys::Win32::System::Threading::{
     GetProcessIoCounters, IO_COUNTERS, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -16,38 +14,9 @@ use windows_sys::Win32::System::Threading::{
 use super::process::{self, choices, identify};
 use super::{Ask, Effect, Output, Row, Tone, Tool, network};
 use crate::os::{self, Handle};
+use crate::speed::{Card, cards, rate};
 
-/// `InterfaceAndOperStatusFlags`: a real card, not a filter layered on one.
-const HARDWARE: u8 = 1;
-const FILTER: u8 = 2;
 const PROGRAMS: usize = 6;
-
-struct Card {
-    name: String,
-    received: u64,
-    sent: u64,
-}
-
-fn cards() -> HashMap<u64, Card> {
-    let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
-    let mut found = HashMap::new();
-    // SAFETY: on success the table holds NumEntries rows and is freed once.
-    unsafe {
-        if GetIfTable2(&mut table) != 0 {
-            return found;
-        }
-        let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
-        for row in rows {
-            let flags = row.InterfaceAndOperStatusFlags._bitfield;
-            if row.OperStatus == IfOperStatusUp && flags & HARDWARE != 0 && flags & FILTER == 0 {
-                let card = Card { name: os::narrow(&row.Alias), received: row.InOctets, sent: row.OutOctets };
-                found.insert(row.InterfaceLuid.Value, card);
-            }
-        }
-        FreeMibTable(table.cast());
-    }
-    found
-}
 
 fn io_bytes(pid: u32) -> Option<u64> {
     let mut counters = IO_COUNTERS::default();
@@ -68,17 +37,14 @@ struct Sample {
 impl Sample {
     fn take() -> Self {
         let programs = network::connections().into_iter().map(|(pid, n)| (pid, (io_bytes(pid), n))).collect();
-        Self { at: Instant::now(), cards: cards(), programs }
+        let cards = cards().into_iter().filter(|c| c.is_hardware).map(|c| (c.id, c)).collect();
+        Self { at: Instant::now(), cards, programs }
     }
 }
 
 #[derive(Default)]
 pub struct Net {
     last: Option<Sample>,
-}
-
-fn rate(bytes_per_second: f64) -> String {
-    format!("{}/s", os::size(bytes_per_second as u64))
 }
 
 impl Tool for Net {

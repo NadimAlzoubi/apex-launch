@@ -15,6 +15,7 @@ use crate::desk_view::Weight;
 use crate::edit::Edit;
 use crate::i18n::{self, tr};
 use crate::ink::{Ink, Side, Symbol};
+use crate::panes::draw_switch;
 use crate::text::{Font, Style, sanitize};
 use crate::theme;
 use crate::view::{Look, draw_picture, draw_scrollbar, text_field, wheel_over};
@@ -34,6 +35,8 @@ pub struct Link {
     whole: Option<String>,
     /// How much of what arrived has been announced.
     announced: usize,
+    /// The phone showed the screen when we last looked.
+    was_watched: bool,
     scroll: f32,
 }
 
@@ -44,9 +47,25 @@ impl Launcher {
             let places = addresses();
             let server = self.serve_phone(ctx, places.first().map(|p| p.0));
             let (files, text) = (Vec::new(), Edit::default());
-            self.phone = Some(Link { server, places, files, text, whole: None, announced: 0, scroll: 0.0 });
+            self.phone = Some(Link {
+                server,
+                places,
+                files,
+                text,
+                whole: None,
+                announced: 0,
+                was_watched: false,
+                scroll: 0.0,
+            });
         }
         self.offer_files(files);
+    }
+
+    pub(crate) fn open_remote(&mut self, ctx: &egui::Context) {
+        self.open_phone(ctx, Vec::new());
+        if let Some(Link { server: Ok(server), .. }) = &mut self.phone {
+            server.set_remote(true);
+        }
     }
 
     fn serve_phone(&self, ctx: &egui::Context, address: Option<Ipv4Addr>) -> Result<Phone, String> {
@@ -64,7 +83,12 @@ impl Launcher {
         let places = addresses();
         let server = self.serve_phone(ctx, address.or(places.first().map(|p| p.0)));
         if let Some(link) = &mut self.phone {
+            let was_remote = link.server.as_ref().is_ok_and(Phone::is_remote);
             (link.server, link.places, link.announced) = (server, places, 0);
+            link.was_watched = false;
+            if let Ok(server) = &mut link.server {
+                server.set_remote(was_remote);
+            }
             link.share();
         }
     }
@@ -85,8 +109,17 @@ impl Launcher {
         }
     }
 
-    pub(crate) fn phone_news(&mut self) {
-        let Some(Link { server: Ok(server), announced, .. }) = &mut self.phone else { return };
+    pub(crate) fn phone_news(&mut self, ctx: &egui::Context) {
+        let Some(Link { server: Ok(server), announced, was_watched, .. }) = &mut self.phone else { return };
+        let is_watched = server.is_watched();
+        if std::mem::replace(was_watched, is_watched) != is_watched && is_watched {
+            // Our window would cover what the phone wants to see.
+            self.host.inform("The phone shows this screen now. Open apex-launch to end it");
+            if self.visible {
+                self.hide(ctx);
+            }
+            return;
+        }
         let received = server.received();
         let news = received.get(*announced..).unwrap_or_default().last().cloned();
         *announced = received.len();
@@ -221,7 +254,10 @@ impl Launcher {
             return;
         };
         draw_picture(&ink.painter, ink.rect(place), &server.picture);
-        if server.is_connected() {
+        if server.is_watched() {
+            let style = Style::new(14.0, self.theme.good).font(Font::Semibold);
+            lines(self, "The phone shows this screen", style, &mut y);
+        } else if server.is_connected() {
             lines(
                 self,
                 "The phone is connected",
@@ -298,6 +334,29 @@ impl Launcher {
         };
         let row_at = |y: f32| Rect::from_min_size(pos2(area.left() + 8.0, y), vec2(area.width() - 16.0, ROW));
 
+        if let Ok(server) = &mut link.server {
+            let row = Rect::from_min_size(pos2(area.left() + 8.0, y), vec2(area.width() - 16.0, 44.0));
+            let id = ui.scope_id().with("remote");
+            let hit = ink.interact(ui, row.intersect(area), id, Sense::click());
+            let is_on = server.is_remote();
+            if is_on {
+                ink.fill(row, 9, self.theme.selected);
+            } else if hit.hovered() {
+                ink.fill(row, 9, self.theme.hover);
+            }
+            if hit.hovered() {
+                self.tip = Some("The phone sees every window and can tap and type");
+            }
+            let at = pos2(row.left() + 14.0, row.center().y);
+            let style = Style::new(14.0, self.theme.text);
+            let label = tr("See and control this PC from the phone");
+            self.text.write(ink, at, Side::Start, &label, style, row.width() - 80.0, None);
+            draw_switch(ink, &self.theme, pos2(row.right() - 12.0, row.center().y), is_on);
+            if hit.clicked() {
+                server.set_remote(!is_on);
+            }
+            y += 56.0;
+        }
         heading(self, &mut y, "Text for the phone");
         let field = Rect::from_min_size(pos2(left, y), vec2(width, 32.0));
         ink.frame(field, 7, self.theme.hover, self.theme.accent.gamma_multiply(0.7));

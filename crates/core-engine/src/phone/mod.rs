@@ -4,7 +4,7 @@
 //! The address contains a random secret, and nothing is served without it. The
 //! server exists only while [`Phone`] does. The connection is not encrypted.
 
-mod http;
+pub(crate) mod http;
 mod serve;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
@@ -44,6 +44,11 @@ pub(crate) struct Shared {
     started: Instant,
     stopped: AtomicBool,
     connections: AtomicUsize,
+    /// The phone may see and control this PC.
+    remote: AtomicBool,
+    /// Counts viewers; only the latest one goes on.
+    viewer: AtomicUsize,
+    is_watched: AtomicBool,
     changed: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -128,6 +133,9 @@ impl Phone {
             started: Instant::now(),
             stopped: AtomicBool::new(false),
             connections: AtomicUsize::new(0),
+            remote: AtomicBool::new(false),
+            viewer: AtomicUsize::new(0),
+            is_watched: AtomicBool::new(false),
             changed: Box::new(changed),
         });
         let serving = shared.clone();
@@ -159,6 +167,26 @@ impl Phone {
     /// Closed by itself, because nobody used it.
     pub fn is_over(&self) -> bool {
         self.shared.stopped.load(Ordering::Relaxed)
+    }
+
+    /// Let the phone see the screen and use mouse and keyboard. The code then
+    /// leads right there.
+    pub fn set_remote(&mut self, allowed: bool) {
+        self.shared.remote.store(allowed, Ordering::Relaxed);
+        let page = if allowed { "screen" } else { "" };
+        let url = format!("http://{}/{}/{page}", self.place, self.shared.token);
+        if let Some(picture) = qr::encode(&url) {
+            (self.url, self.picture) = (url, picture);
+        }
+    }
+
+    pub fn is_remote(&self) -> bool {
+        self.shared.remote.load(Ordering::Relaxed)
+    }
+
+    /// The phone shows the screen right now.
+    pub fn is_watched(&self) -> bool {
+        self.shared.is_watched.load(Ordering::Relaxed)
     }
 
     pub fn offer(&self, files: Vec<PathBuf>) {

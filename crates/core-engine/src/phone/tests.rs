@@ -117,6 +117,40 @@ fn a_scan_becomes_a_pdf() {
 }
 
 #[test]
+fn the_screen_is_shown_only_when_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut phone = start(dir.path());
+    let ask_live = "GET /{t}/live HTTP/1.1\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+    assert!(ask(&phone, ask_live, b"").0.contains("403") && !phone.is_watched());
+    phone.set_remote(true);
+    assert!(phone.is_remote() && phone.url.ends_with("/screen"));
+    assert!(ask(&phone, "GET /{t}/screen HTTP/1.1\r\n\r\n", b"").0.contains("200"));
+    let connect = || {
+        let mut stream = TcpStream::connect(phone.place).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        stream.write_all(ask_live.replace("{t}", &phone.shared.token).as_bytes()).unwrap();
+        let mut answer = [0; 160];
+        stream.read_exact(&mut answer).unwrap();
+        assert!(String::from_utf8_lossy(&answer).contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
+        stream
+    };
+    let mut first = connect();
+    assert!(phone.is_watched());
+    // Another phone takes over, and switching it off ends that one too.
+    let mut second = connect();
+    let mut rest = Vec::new();
+    let _ = first.read_to_end(&mut rest);
+    assert!(phone.is_watched());
+    phone.set_remote(false);
+    let _ = second.read_to_end(&mut rest);
+    let begun = std::time::Instant::now();
+    while phone.is_watched() {
+        assert!(begun.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
 fn the_server_ends_with_the_page() {
     let dir = tempfile::tempdir().unwrap();
     let phone = start(dir.path());

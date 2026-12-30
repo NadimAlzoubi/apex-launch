@@ -16,6 +16,8 @@ pub struct Request {
     pub length: Option<u64>,
     /// `bytes=from-to`
     pub range: Option<(Option<u64>, Option<u64>)>,
+    /// Of a WebSocket.
+    pub key: Option<String>,
     /// The part of the body that arrived with the head.
     pub body: Vec<u8>,
 }
@@ -62,6 +64,8 @@ impl Request {
                 request.length = Some(value.parse().ok()?);
             } else if name.eq_ignore_ascii_case("transfer-encoding") {
                 return None;
+            } else if name.eq_ignore_ascii_case("sec-websocket-key") {
+                request.key = Some(value.into());
             } else if name.eq_ignore_ascii_case("range") {
                 request.range = parse_range(value);
             }
@@ -139,7 +143,7 @@ pub fn head(status: &str, kind: &str, length: u64, more: &str) -> String {
 
 pub fn answer(to: &mut TcpStream, status: &str, kind: &str, body: &[u8]) {
     let policy = "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; \
-                  style-src 'unsafe-inline'; img-src blob: data:; connect-src 'self'; \
+                  style-src 'unsafe-inline'; img-src blob: data:; connect-src 'self' ws:; \
                   base-uri 'none'; form-action 'none'\r\n";
     let _ = to.write_all(head(status, kind, body.len() as u64, policy).as_bytes());
     let _ = to.write_all(body);

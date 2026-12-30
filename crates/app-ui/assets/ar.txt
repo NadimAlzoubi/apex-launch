@@ -362,6 +362,37 @@ Copy command => نسخ الأمر
 Unknown => غير معروف
 Not connected to a network => غير متصل بشبكة
 (first {} files) => (أول {} ملف)
+# --- remote
+See and control this PC from a phone => عرض هذا الكمبيوتر على الهاتف والتحكم به
+This PC on the phone => هذا الكمبيوتر على الهاتف
+See any window there, tap, scroll and type => ترى أي نافذة على هاتفك وتلمس وتمرر وتكتب
+See and control this PC from the phone => عرض هذا الكمبيوتر والتحكم به من الهاتف
+The phone sees every window and can tap and type => يرى الهاتف كل النوافذ ويمكنه النقر والكتابة
+The phone shows this screen => الهاتف يعرض هذه الشاشة
+The phone shows this screen now. Open apex-launch to end it => الهاتف يعرض هذه الشاشة الآن. افتح apex-launch لإيقافه
+# --- speed
+Download and upload speed of the network, with a graph => سرعة التنزيل والرفع على الشبكة مع رسم حي
+Network speed => سرعة الشبكة
+Download and upload now, on every connection => التنزيل والرفع الآن على كل اتصال
+Network speed at the top => سرعة الشبكة في الشريط العلوي
+Network speed: download and upload. Click for more => سرعة الشبكة: التنزيل والرفع. انقر للمزيد
+What moves now, not the most the line can carry => ما ينتقل الآن فعلًا، لا أقصى سرعة للخط
+Close this page first, then type net => أغلق هذه الصفحة أولًا، ثم اكتب net
+Busiest programs => أكثر البرامج استهلاكًا
+Not connected => غير متصل
+Download => التنزيل
+Upload => الرفع
+Highest {} => الأعلى {}
+Total {} => الإجمالي {}
+Connections => الاتصالات
+Cable or USB => سلكي أو USB
+Bluetooth => بلوتوث
+Mobile network => شبكة الجوال
+VPN or virtual => ‏VPN أو افتراضي
+link {} => سرعة الربط {}
+already counted above => محسوب ضمن ما فوقه
+2 minutes ago => قبل دقيقتين
+Now => الآن
 # --- port, ip, net, ping, ssh
 Port numbers go from 1 to 65535 => أرقام المنافذ من 1 إلى 65535
 Port {} is free => المنفذ {} غير مستخدم

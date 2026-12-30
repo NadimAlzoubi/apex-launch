@@ -81,9 +81,11 @@ fn handle(stream: &mut TcpStream, mut request: Request, shared: &Shared) {
     shared.touch();
     const JSON: &str = "application/json";
     let result = match (&*request.method, &*route) {
-        ("GET", "") => {
+        ("GET", "live") => return show_screen(stream, request, shared),
+        ("GET", "" | "screen") => {
             let language = if shared.arabic { "ar" } else { "en" };
-            let page = PAGE
+            let page = if route.is_empty() { PAGE } else { crate::remote::PAGE };
+            let page = page
                 .replace("{{lang}}", language)
                 .replace("{{dir}}", if shared.arabic { "rtl" } else { "ltr" });
             return answer(stream, "200 OK", "text/html; charset=utf-8", page.as_bytes());
@@ -102,6 +104,23 @@ fn handle(stream: &mut TcpStream, mut request: Request, shared: &Shared) {
     }
 }
 
+fn show_screen(stream: &mut TcpStream, request: Request, shared: &Shared) {
+    let Some(key) = request.key.filter(|_| shared.remote.load(Ordering::Relaxed)) else {
+        return answer(stream, "403 Forbidden", "text/plain", b"");
+    };
+    let number = shared.viewer.fetch_add(1, Ordering::Relaxed) + 1;
+    let is_latest = || shared.viewer.load(Ordering::Relaxed) == number;
+    shared.is_watched.store(true, Ordering::Relaxed);
+    (shared.changed)();
+    let goes_on =
+        || is_latest() && shared.remote.load(Ordering::Relaxed) && !shared.stopped.load(Ordering::Relaxed);
+    crate::remote::serve(stream, &key, request.body, &goes_on, &|| shared.touch());
+    if is_latest() {
+        shared.is_watched.store(false, Ordering::Relaxed);
+        (shared.changed)();
+    }
+}
+
 fn state(shared: &Shared) -> String {
     let files = shared.offered.lock().clone();
     let files = files.iter().map(|f| {
@@ -110,7 +129,12 @@ fn state(shared: &Shared) -> String {
     });
     let pc = std::env::var("COMPUTERNAME").unwrap_or_default();
     let files = files.collect::<Vec<_>>().join(",");
-    format!("{{\"pc\":{},\"files\":[{files}],\"text\":{}}}", json(&pc), json(&shared.text.lock()))
+    format!(
+        "{{\"pc\":{},\"files\":[{files}],\"text\":{},\"screen\":{}}}",
+        json(&pc),
+        json(&shared.text.lock()),
+        shared.remote.load(Ordering::Relaxed)
+    )
 }
 
 /// First and last byte to send; `None` when the range lies outside.

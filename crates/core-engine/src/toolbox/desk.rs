@@ -1,4 +1,4 @@
-//! `pdf`, `rename` and `phone`: the ways to the pages for larger work.
+//! `pdf`, `rename`, `phone`, `remote` and `speed`: the ways to the pages of their own.
 
 use std::path::PathBuf;
 
@@ -42,6 +42,22 @@ pub fn phone(ask: &Ask) -> Output {
     Output::one(
         Row::new("Connect a phone", "Send and receive files, scan paper, share text")
             .enter("Open", Effect::Phone(typed(ask))),
+    )
+}
+
+#[cfg(feature = "tool-phone")]
+pub fn remote(_: &Ask) -> Output {
+    Output::one(
+        Row::new("This PC on the phone", "See any window there, tap, scroll and type")
+            .enter("Open", Effect::Remote),
+    )
+}
+
+#[cfg(feature = "tool-net-live")]
+pub fn speed(_: &Ask) -> Output {
+    Output::one(
+        Row::new("Network speed", "Download and upload now, on every connection")
+            .enter("Open", Effect::Speed),
     )
 }
 

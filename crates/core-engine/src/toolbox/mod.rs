@@ -143,19 +143,32 @@ pub static SPECS: &[Spec] = &[
         "QR",
         || Box::new(desk::phone),
     ),
+    #[cfg(feature = "tool-phone")]
+    spec(
+        "remote",
+        &["screen", "شاشة", "الشاشة", "تحكم"],
+        "remote",
+        "See and control this PC from a phone",
+        "SCR",
+        || Box::new(desk::remote),
+    ),
     spec("port", &["منفذ"], "port 8080", "Which program uses a port", "PORT", || Box::new(network::port)),
     spec("ip", &[], "ip", "Addresses, adapters and gateway of this PC", "IP", || Box::new(network::ip)),
     #[cfg(feature = "tool-net-live")]
+    spec(
+        "speed",
+        &["سرعة", "السرعة", "نت", "انترنت", "إنترنت"],
+        "speed",
+        "Download and upload speed of the network, with a graph",
+        "NET",
+        || Box::new(desk::speed),
+    ),
+    #[cfg(feature = "tool-net-live")]
     Spec {
         live: Some(Duration::from_secs(1)),
-        ..spec(
-            "net",
-            &["speed", "netstat", "سرعة"],
-            "net",
-            "Live upload, download and busiest programs",
-            "NET",
-            || Box::new(live::Net::default()),
-        )
+        ..spec("net", &["netstat"], "net", "Live upload, download and busiest programs", "NET", || {
+            Box::new(live::Net::default())
+        })
     },
     spec("ping", &["بنق"], "ping server", "Is a computer reachable, and how fast", "PING", || {
         Box::new(network::ping)
@@ -302,6 +315,12 @@ pub enum Effect {
     /// Open the page that connects a phone, offering these files.
     #[cfg(feature = "tool-phone")]
     Phone(Vec<PathBuf>),
+    /// The same, and the phone may see and control this PC.
+    #[cfg(feature = "tool-phone")]
+    Remote,
+    /// Open the page with the speed of the network.
+    #[cfg(feature = "tool-net-live")]
+    Speed,
     /// Give files their old names back.
     UndoRename,
 }

@@ -53,6 +53,11 @@ impl Launcher {
             self.draw_confirm(ui, ink, body);
             return false;
         }
+        #[cfg(feature = "tool-net-live")]
+        if self.page() == Page::Speed {
+            self.draw_speed(ui, ink, top, body);
+            return false;
+        }
         #[cfg(feature = "tool-phone")]
         if self.page() == Page::Phone {
             self.draw_phone(ui, ink, top, body);

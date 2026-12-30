@@ -17,6 +17,8 @@ mod phone;
 mod preview;
 mod search;
 mod settings;
+#[cfg(feature = "tool-net-live")]
+mod speed;
 mod text;
 mod theme;
 mod view;

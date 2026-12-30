@@ -18,8 +18,8 @@ workspace = true
 # Passed on to core-engine, which documents them.
 [features]
 default = ["all-tools"]
-# This program has pages of its own for these two.
-all-tools = ["core-engine/all-tools", "tool-pdf", "tool-phone"]
+# This program has pages of its own for these.
+all-tools = ["core-engine/all-tools", "tool-net-live", "tool-pdf", "tool-phone"]
 tool-bench = ["core-engine/tool-bench"]
 tool-devices = ["core-engine/tool-devices"]
 tool-disk = ["core-engine/tool-disk"]

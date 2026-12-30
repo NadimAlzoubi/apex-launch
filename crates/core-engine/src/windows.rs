@@ -8,12 +8,18 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId,
-    IsIconic, IsWindowVisible, PostMessageW, SW_RESTORE, SetForegroundWindow, ShowWindowAsync, WM_CLOSE,
-    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    EnumWindows, GW_OWNER, GWL_EXSTYLE, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SW_RESTORE, SetForegroundWindow,
+    ShowWindowAsync, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
-use super::WindowId;
+/// Window handle as an integer, so it can cross threads.
+pub type WindowId = isize;
+
+pub fn foreground() -> WindowId {
+    // SAFETY: no preconditions.
+    unsafe { GetForegroundWindow() as WindowId }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenWindow {
@@ -73,6 +79,57 @@ fn program(window: HWND) -> String {
     }
 }
 
+/// Whether a window belongs to a program with more rights than usual. Asking
+/// for its token is refused exactly then.
+#[cfg(feature = "tool-phone")]
+pub fn is_elevated(window: WindowId) -> bool {
+    use windows_sys::Win32::Security::TOKEN_QUERY;
+    use windows_sys::Win32::System::Threading::OpenProcessToken;
+    if window == 0 {
+        return false;
+    }
+    // SAFETY: handles are checked and closed.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process(window as HWND));
+        if handle.is_null() {
+            return true;
+        }
+        let mut token = std::ptr::null_mut();
+        let opened = OpenProcessToken(handle, TOKEN_QUERY, &mut token) != 0;
+        if opened {
+            CloseHandle(token);
+        }
+        CloseHandle(handle);
+        !opened
+    }
+}
+
+/// The text in the clipboard.
+#[cfg(feature = "tool-phone")]
+pub fn clipboard_text() -> Option<String> {
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    const CF_UNICODETEXT: u32 = 13;
+    // SAFETY: the clipboard is closed again; the text is read only within the
+    // size of its memory while it is locked.
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return None;
+        }
+        let data = GetClipboardData(CF_UNICODETEXT);
+        let start = if data.is_null() { std::ptr::null_mut() } else { GlobalLock(data) };
+        let text = (!start.is_null()).then(|| {
+            let units = std::slice::from_raw_parts(start.cast::<u16>(), GlobalSize(data) / 2);
+            let end = units.iter().position(|u| *u == 0).unwrap_or(units.len());
+            let text = String::from_utf16_lossy(&units[..end]);
+            GlobalUnlock(data);
+            text
+        });
+        CloseClipboard();
+        text
+    }
+}
+
 /// Front to back.
 pub fn list() -> Vec<OpenWindow> {
     unsafe extern "system" fn add(window: HWND, list: LPARAM) -> i32 {
@@ -92,7 +149,7 @@ pub fn list() -> Vec<OpenWindow> {
 /// The window the user was working in: the one in front or, when the taskbar
 /// has the focus, the first one below it.
 pub fn current() -> WindowId {
-    let front = super::foreground_window();
+    let front = foreground();
     if title(front as HWND).is_some() {
         return front;
     }

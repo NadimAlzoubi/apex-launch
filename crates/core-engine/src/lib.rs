@@ -18,8 +18,13 @@ pub mod os;
 #[cfg(feature = "tool-phone")]
 pub mod phone;
 pub mod rank;
+#[cfg(feature = "tool-phone")]
+pub mod remote;
 pub mod router;
 pub mod snippets;
+#[cfg(feature = "tool-net-live")]
+pub mod speed;
 pub mod store;
 pub mod toolbox;
 pub mod tools;
+pub mod windows;

@@ -19,6 +19,9 @@ language = "system"
 # Show the selected file next to the results.
 preview = true
 
+# Show the download and upload speed of the network at the top of the window.
+speed_bar = true
+
 # Remember searches that led to something, for Ctrl+H.
 search_history = true
 

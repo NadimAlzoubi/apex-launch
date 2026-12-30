@@ -80,14 +80,18 @@ impl Launcher {
 
         let search = Rect::from_min_size(panel.min, vec2(panel.width(), theme::SEARCH_HEIGHT));
         let body = Rect::from_min_max(search.left_bottom(), footer.right_top());
+        #[cfg(feature = "tool-net-live")]
+        self.measure_speed();
+        // The other pages have their buttons beside the speed.
+        let beside = self.draw_page_speed(ui, &ink, search);
         if self.page() != Page::Search {
-            moving |= self.draw_page(ui, &ink, search, body);
+            moving |= self.draw_page(ui, &ink, beside, body);
             hairline(search.bottom(), &self.theme);
         } else if self.settings.is_some() && self.confirm.is_none() {
             self.draw_settings(
                 ui,
                 &ink,
-                search,
+                beside,
                 Rect::from_min_max(search.left_bottom(), footer.right_top()),
             );
             hairline(search.bottom(), &self.theme);
@@ -123,6 +127,25 @@ impl Launcher {
         if moving {
             ctx.request_repaint();
         }
+    }
+
+    /// The speed at the end of the top of a page; returns what is left of it.
+    fn draw_page_speed(&mut self, ui: &Ui, ink: &Ink, top: Rect) -> Rect {
+        #[cfg(feature = "tool-net-live")]
+        {
+            let is_page = match self.page() {
+                Page::Search => self.settings.is_some() && self.confirm.is_none(),
+                page => page != Page::Speed,
+            };
+            if is_page {
+                let end = pos2(top.right() - theme::PADDING, top.center().y);
+                let used = self.draw_small_speed(ui, ink, end, top.width() >= theme::PREVIEW_FROM);
+                return top.with_max_x(top.right() - used);
+            }
+        }
+        #[cfg(not(feature = "tool-net-live"))]
+        let _ = (ui, ink);
+        top
     }
 
     pub(crate) fn picture(&self) -> Option<&Picture> {
@@ -174,6 +197,11 @@ impl Launcher {
                 self.clear_text();
             }
             right -= 30.0;
+        }
+        // In a narrow window the categories leave no room for it.
+        #[cfg(feature = "tool-net-live")]
+        if rect.width() < theme::PREVIEW_FROM {
+            right -= self.draw_small_speed(ui, ink, pos2(right + 8.0, middle), false);
         }
         let field = Rect::from_min_max(
             pos2(rect.left() + theme::PADDING + 32.0, rect.top()),
@@ -278,6 +306,12 @@ impl Launcher {
         }
         if self.symbol_button(ui, ink, at(2.0), Symbol::Pane, self.config.preview, "Preview (Ctrl+E)") {
             self.toggle_preview(ui.ctx());
+        }
+        #[cfg(feature = "tool-net-live")]
+        if rect.width() >= theme::PREVIEW_FROM {
+            let end = at(2.0) - vec2(24.0, 0.0);
+            let with_graph = end.x - x > 220.0;
+            self.draw_small_speed(ui, ink, end, with_graph);
         }
         if let Some(scope) = chosen {
             self.set_scope(scope);

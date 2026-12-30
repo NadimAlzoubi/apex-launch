@@ -127,6 +127,11 @@ pub struct Launcher {
     /// The page for exchanging things with a phone, in front of the other one.
     #[cfg(feature = "tool-phone")]
     pub(crate) phone: Option<crate::phone::Link>,
+    #[cfg(feature = "tool-net-live")]
+    pub(crate) meter: core_engine::speed::Meter,
+    /// In front of every other page.
+    #[cfg(feature = "tool-net-live")]
+    pub(crate) speed_page: Option<crate::speed::SpeedPage>,
     pub(crate) notice: Option<(String, Instant)>,
     generation: u64,
 
@@ -267,6 +272,13 @@ impl Launcher {
             desk: None,
             #[cfg(feature = "tool-phone")]
             phone: None,
+            #[cfg(feature = "tool-net-live")]
+            meter: core_engine::speed::Meter::new({
+                let wake = ctx.clone();
+                move || wake.request_repaint()
+            }),
+            #[cfg(feature = "tool-net-live")]
+            speed_page: None,
             notice: problem.map(|p| (p, Instant::now())),
             generation: 0,
             window,
@@ -379,6 +391,8 @@ impl Launcher {
         // Nothing keeps running or measuring behind a hidden window.
         self.toolbox.close();
         self.folder.rest();
+        #[cfg(feature = "tool-net-live")]
+        self.meter.set_active(false);
         self.enter_early = false;
         // A question is asked again rather than left waiting.
         self.confirm = None;
@@ -650,7 +664,7 @@ impl Launcher {
                 #[cfg(feature = "tool-pdf")]
                 Event::SealReady(id, picture) => self.seal_ready(ctx, id, picture),
                 #[cfg(feature = "tool-phone")]
-                Event::PhoneNews => self.phone_news(),
+                Event::PhoneNews => self.phone_news(ctx),
                 Event::Quit => self.perform(ctx, Action::Quit),
                 Event::HotkeyUnavailable if self.previous_hotkey.is_some() => {
                     let old = self.previous_hotkey.take().unwrap_or_default();
@@ -699,6 +713,33 @@ impl Launcher {
                 }
             }
         }
+    }
+
+    /// Files are being dragged to this page, or a phone is using it.
+    fn stays_open(&self) -> bool {
+        #[cfg(feature = "tool-net-live")]
+        if self.page() == Page::Speed {
+            #[cfg(feature = "tool-phone")]
+            if self.phone.is_some() {
+                return true;
+            }
+            return self.desk.is_some();
+        }
+        self.page() != Page::Search
+    }
+
+    /// Which programs cause the traffic.
+    #[cfg(feature = "tool-net-live")]
+    pub(crate) fn show_busiest(&mut self, ctx: &egui::Context) {
+        self.speed_page = None;
+        self.settings = None;
+        if self.page() != Page::Search {
+            return self.set_notice("Close this page first, then type net");
+        }
+        self.scope = Scope::All;
+        self.edit.set("net");
+        self.refresh();
+        ctx.request_repaint();
     }
 
     fn is_in_front(&self) -> bool {
@@ -1019,6 +1060,10 @@ impl Launcher {
             Effect::Work(job, files) => self.open_desk(job, files),
             #[cfg(feature = "tool-phone")]
             Effect::Phone(files) => self.open_phone(ctx, files),
+            #[cfg(feature = "tool-phone")]
+            Effect::Remote => self.open_remote(ctx),
+            #[cfg(feature = "tool-net-live")]
+            Effect::Speed => self.open_speed(),
             Effect::UndoRename => self.undo_rename(ctx),
             Effect::Do(task) => match task.question() {
                 Some(question) => {
@@ -1258,6 +1303,10 @@ impl Launcher {
             Action::Preferences => {
                 self.show(ctx);
                 self.menu = None;
+                #[cfg(feature = "tool-net-live")]
+                {
+                    self.speed_page = None;
+                }
                 self.settings = Some(settings::Page::default());
             }
             Action::ReloadConfig => self.reload_config(ctx),
@@ -1631,7 +1680,7 @@ impl eframe::App for Launcher {
                 self.lost_focus = Some(Instant::now());
                 self.had_focus = false;
                 // Files are dragged in from other windows, so those pages stay.
-                if !self.pinned && !self.dialog_open && self.page() == Page::Search {
+                if !self.pinned && !self.dialog_open && !self.stays_open() {
                     return self.hide(&ctx);
                 }
             }

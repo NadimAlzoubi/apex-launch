@@ -1,7 +1,8 @@
 # apex-launch
 
 An offline launcher, instant file search and toolbox for Windows, in one `.exe`:
-PDF tools, bulk renaming, and files, scans and text between phone and PC.
+PDF tools, bulk renaming, files, scans and text between phone and PC, and this
+PC shown and controlled on the phone.
 Press **Alt+Space** or click the golden peak on the taskbar, type, press **Enter**.
 
 It needs no internet: no telemetry, no web results, no updates, no WebView2, no
@@ -12,7 +13,7 @@ other computers. It is written in Rust with a native UI
 
 ![Searching for cmd finds Command Prompt and a file, with a preview of the file beside the results](docs/screenshot.png)
 
-<p dir="rtl" align="right">مشغّل برامج وبحث فوري عن الملفات في Windows، يعمل دون إنترنت، وواجهته بالعربية أو الإنجليزية. يدعم البحث بالأسماء العربية، والكتابة من اليمين إلى اليسار، وتصحيح النص المكتوب بلغة لوحة المفاتيح الخطأ. وفيه أدوات PDF كاملة، وإعادة تسمية جماعية، وتبادل الملفات والنصوص مع الهاتف برمز QR، واستخدام الهاتف ماسحًا ضوئيًا.</p>
+<p dir="rtl" align="right">مشغّل برامج وبحث فوري عن الملفات في Windows، يعمل دون إنترنت، وواجهته بالعربية أو الإنجليزية. يدعم البحث بالأسماء العربية، والكتابة من اليمين إلى اليسار، وتصحيح النص المكتوب بلغة لوحة المفاتيح الخطأ. وفيه أدوات PDF كاملة، وإعادة تسمية جماعية، وتبادل الملفات والنصوص مع الهاتف برمز QR، واستخدام الهاتف ماسحًا ضوئيًا، وعرض شاشة الكمبيوتر على الهاتف والتحكم بها.</p>
 
 **[Download the installer](https://github.com/NadimAlzoubi/apex-launch/releases/latest)**
 for Windows 10 or 11 (64-bit). It is not code-signed, so Windows may warn before
@@ -134,6 +135,34 @@ encrypted**, so avoid it on public networks. If the page does not open, choose
 *The page does not open?* to allow it in the Windows firewall, and check that a
 VPN or a guest Wi-Fi does not separate the two devices.
 
+### This PC on the phone
+
+`remote` shows the same kind of QR code, but the page it opens shows this PC
+live: the whole screen, or one window chosen from a list. The switch on the
+`phone` page does the same. The phone can then control the PC:
+
+| On the phone | On the PC |
+| --- | --- |
+| Tap, tap twice | Click, double click |
+| Hold, then let go | Right click |
+| Hold, then move | Drag |
+| One finger | Scroll |
+| Two fingers | Enlarge and move the picture, only on the phone |
+
+*Mouse* turns the picture into a trackpad with a pointer. There is also the
+phone's keyboard in any language, a panel of keys (`Ctrl`, `Alt`, `Win`,
+arrows, `F1` to `F12`, volume and playback), a way to copy the selection to the
+phone, and buttons that minimise, resize and close windows.
+
+- Whoever has the link controls this PC, and the connection is **not
+  encrypted**: use it on Wi-Fi you trust. Leaving the page in apex-launch, or
+  turning the switch off, ends it at once. One phone at a time.
+- Windows of programs that run as administrator can be seen but not controlled.
+  The administrator prompt and the lock screen are not shown.
+- A minimised window has no picture until it is opened again. Protected films
+  are black. There is no sound, and it is not made for games.
+- The PC does not go to sleep while the phone shows it.
+
 ### Tools
 
 Type the name, then what it should work on. Anything that ends a program,
@@ -145,9 +174,11 @@ shows its administrator prompt only for changes that need it.
 | `pdf` | [PDF tools](#pdf-tools) | `tool-pdf` |
 | `rename` | [Rename many files](#renaming-many-files) | |
 | `phone` (`send`, `receive`) | [Exchange with a phone](#phone) | `tool-phone` |
+| `remote` (`screen`) | [This PC on the phone](#this-pc-on-the-phone), with control | `tool-phone` |
 | `port 8080` | The program using a port. `Enter` copies its PID, `Tab` offers to end it | |
 | `ip` | Addresses, adapters, gateway, DNS. `Enter` copies | |
-| `net` (`speed`, `netstat`) | Live upload and download, busiest programs. Per-program numbers are estimates | `tool-net-live` |
+| `speed` | Download and upload now, with a graph, on every connection, with or without internet. Also in small at the top of the window; click it, or turn it off in the settings | `tool-net-live` |
+| `net` (`netstat`) | Live upload and download, busiest programs. Per-program numbers are estimates | `tool-net-live` |
 | `ping host`, `ssh alias` | Latency here in the bar; SSH in a terminal | |
 | `arp`, `scan` | Known devices, or a search of the local network: IP, MAC, vendor, conflicts | `tool-scan` |
 | `smb \\server\share` | Test, open or disconnect a share | `tool-smb` |
@@ -172,7 +203,7 @@ shows its administrator prompt only for changes that need it.
 | `?` (`hotkey`, `cheet`) | All of this inside the app | |
 
 A tool is created when you type its name and stopped when the window closes;
-its last result stays in the list. Nothing measures in the background. Only a PDF
+its last result stays in the list. Nothing measures while the window is hidden. Only a PDF
 or renaming job, and the phone page, continue while the window is hidden.
 
 ### Settings
@@ -239,7 +270,7 @@ cargo build --release -p app-ui --no-default-features --features tool-qr
 
 | Path | Contents |
 | --- | --- |
-| `crates/core-engine` | Index, ranking, routing, math, storage, configuration, tools (`toolbox`), PDF and renaming (`desk`), phone server (`phone`). No UI code |
+| `crates/core-engine` | Index, ranking, routing, math, storage, configuration, tools (`toolbox`), PDF and renaming (`desk`), phone server (`phone`), screen and control (`remote`), open windows (`windows`). No UI code |
 | `crates/app-ui` | Window, tray, hotkey, clipboard, Windows integration |
 | `scripts` | Build, vendoring, signing, installation |
 | `installer` | Inno Setup script |

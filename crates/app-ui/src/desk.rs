@@ -21,6 +21,8 @@ use crate::win::{self, clipboard, shell};
 pub enum Page {
     Search,
     Desk,
+    #[cfg(feature = "tool-net-live")]
+    Speed,
     #[cfg(feature = "tool-phone")]
     Phone,
 }
@@ -192,6 +194,10 @@ pub fn edit_key(edit: &mut Edit, key: Key, modifiers: Modifiers) -> (bool, bool)
 
 impl Launcher {
     pub(crate) fn page(&self) -> Page {
+        #[cfg(feature = "tool-net-live")]
+        if self.speed_page.is_some() {
+            return Page::Speed;
+        }
         #[cfg(feature = "tool-phone")]
         if self.phone.is_some() && self.settings.is_none() {
             return Page::Phone;
@@ -223,6 +229,10 @@ impl Launcher {
     /// Files that were dropped, pasted or chosen.
     #[cfg_attr(not(feature = "tool-pdf"), allow(unused_mut))]
     pub(crate) fn add_files(&mut self, mut files: Vec<PathBuf>) {
+        #[cfg(feature = "tool-net-live")]
+        if self.page() == Page::Speed {
+            return;
+        }
         #[cfg(feature = "tool-phone")]
         if self.page() == Page::Phone {
             return self.offer_files(files);
@@ -395,6 +405,10 @@ impl Launcher {
     }
 
     pub(crate) fn page_text(&mut self, text: &str) {
+        #[cfg(feature = "tool-net-live")]
+        if self.page() == Page::Speed {
+            return;
+        }
         #[cfg(feature = "tool-phone")]
         if self.page() == Page::Phone {
             return self.phone_text(text);
@@ -407,6 +421,10 @@ impl Launcher {
     }
 
     pub(crate) fn page_key(&mut self, ctx: &egui::Context, key: Key, repeat: bool, modifiers: Modifiers) {
+        #[cfg(feature = "tool-net-live")]
+        if self.page() == Page::Speed {
+            return self.speed_key(key, repeat, modifiers);
+        }
         #[cfg(feature = "tool-phone")]
         if self.page() == Page::Phone {
             return self.phone_key(ctx, key, repeat, modifiers);
@@ -503,6 +521,10 @@ impl Launcher {
     }
 
     pub(crate) fn page_keys(&self) -> Vec<(&'static str, &'static str)> {
+        #[cfg(feature = "tool-net-live")]
+        if self.page() == Page::Speed {
+            return vec![("Ctrl T", "Pin"), ("Esc", "Back")];
+        }
         #[cfg(feature = "tool-phone")]
         if self.page() == Page::Phone {
             return vec![("Ctrl O", "Add files"), ("Esc", "Back")];
@@ -518,6 +540,10 @@ impl Launcher {
 
     /// For the footer.
     pub(crate) fn page_status(&self) -> Option<String> {
+        #[cfg(feature = "tool-net-live")]
+        if self.page() == Page::Speed {
+            return Some("What moves now, not the most the line can carry".into());
+        }
         #[cfg(feature = "tool-phone")]
         if self.page() == Page::Phone {
             return Some("Works on the same Wi-Fi; the connection is not encrypted".into());

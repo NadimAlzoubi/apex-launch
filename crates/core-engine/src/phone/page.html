@@ -50,6 +50,7 @@ textarea,input[type=text]{width:100%;font:inherit;color:inherit;background:var(-
 <button role="tab" data-tab="scan" aria-selected="false"></button>
 <button role="tab" data-tab="text" aria-selected="false"></button>
 </nav>
+<a id="screen" class="big second" href="screen" style="text-decoration:none" data-t="screen" hidden></a>
 <section id="files">
 <label class="big"><span data-t="send"></span><input id="pick" type="file" multiple></label>
 <ul id="sent"></ul>
@@ -83,8 +84,8 @@ textarea,input[type=text]{width:100%;font:inherit;color:inherit;background:var(-
 </div>
 <script>
 "use strict";
-const T={en:{files:"Files",scan:"Scan",text:"Text",send:"Send files to the computer",offered:"From the computer",none:"Files you add on the computer appear here.",on:"Connected",off:"No connection",sent:"Sent",failed:"Not sent",shoot:"Photograph a page",gallery:"Choose photos",corners:"Drag the corners to the edges of the page.",paper:"Clean paper",turn:"Turn",whole:"Whole photo",drop:"Discard",keep:"Keep",title:"Name of the file (optional)",make:n=>n===1?"Send 1 page as PDF":`Send ${n} pages as PDF`,sending:"Sending…",made:"The PDF is on the computer.",remove:"Remove page",tell:"Send the text",told:"Sent to the computer.",fromPc:"From the computer",nothing:"Nothing yet.",copy:"Copy",copied:"Copied",badPhoto:"This photo cannot be opened."},
-ar:{files:"الملفات",scan:"مسح ضوئي",text:"نص",send:"إرسال ملفات إلى الكمبيوتر",offered:"من الكمبيوتر",none:"تظهر هنا الملفات التي تضيفها على الكمبيوتر.",on:"متصل",off:"لا يوجد اتصال",sent:"أُرسل",failed:"لم يُرسل",shoot:"تصوير صفحة",gallery:"اختيار صور",corners:"اسحب الزوايا إلى حواف الورقة.",paper:"تنظيف الورقة",turn:"تدوير",whole:"الصورة كاملة",drop:"تجاهل",keep:"اعتماد",title:"اسم الملف (اختياري)",make:n=>n===1?"إرسال صفحة واحدة بصيغة PDF":`إرسال الصفحات (${n}) بصيغة PDF`,sending:"جارٍ الإرسال…",made:"أصبح ملف PDF على الكمبيوتر.",remove:"إزالة الصفحة",tell:"إرسال النص",told:"أُرسل إلى الكمبيوتر.",fromPc:"من الكمبيوتر",nothing:"لا شيء بعد.",copy:"نسخ",copied:"نُسخ",badPhoto:"تعذر فتح هذه الصورة.",why:{"Closed on the computer":"أُغلق الاتصال من الكمبيوتر","Interrupted":"انقطع الاتصال","Too large":"الملف كبير جدًا","Too many pages":"عدد الصفحات كبير جدًا","Some pages are missing. Send them again":"بعض الصفحات ناقصة، أعد الإرسال"}}}[document.documentElement.lang];
+const T={en:{screen:"Show and control the computer",files:"Files",scan:"Scan",text:"Text",send:"Send files to the computer",offered:"From the computer",none:"Files you add on the computer appear here.",on:"Connected",off:"No connection",sent:"Sent",failed:"Not sent",shoot:"Photograph a page",gallery:"Choose photos",corners:"Drag the corners to the edges of the page.",paper:"Clean paper",turn:"Turn",whole:"Whole photo",drop:"Discard",keep:"Keep",title:"Name of the file (optional)",make:n=>n===1?"Send 1 page as PDF":`Send ${n} pages as PDF`,sending:"Sending…",made:"The PDF is on the computer.",remove:"Remove page",tell:"Send the text",told:"Sent to the computer.",fromPc:"From the computer",nothing:"Nothing yet.",copy:"Copy",copied:"Copied",badPhoto:"This photo cannot be opened."},
+ar:{screen:"عرض شاشة الكمبيوتر والتحكم بها",files:"الملفات",scan:"مسح ضوئي",text:"نص",send:"إرسال ملفات إلى الكمبيوتر",offered:"من الكمبيوتر",none:"تظهر هنا الملفات التي تضيفها على الكمبيوتر.",on:"متصل",off:"لا يوجد اتصال",sent:"أُرسل",failed:"لم يُرسل",shoot:"تصوير صفحة",gallery:"اختيار صور",corners:"اسحب الزوايا إلى حواف الورقة.",paper:"تنظيف الورقة",turn:"تدوير",whole:"الصورة كاملة",drop:"تجاهل",keep:"اعتماد",title:"اسم الملف (اختياري)",make:n=>n===1?"إرسال صفحة واحدة بصيغة PDF":`إرسال الصفحات (${n}) بصيغة PDF`,sending:"جارٍ الإرسال…",made:"أصبح ملف PDF على الكمبيوتر.",remove:"إزالة الصفحة",tell:"إرسال النص",told:"أُرسل إلى الكمبيوتر.",fromPc:"من الكمبيوتر",nothing:"لا شيء بعد.",copy:"نسخ",copied:"نُسخ",badPhoto:"تعذر فتح هذه الصورة.",why:{"Closed on the computer":"أُغلق الاتصال من الكمبيوتر","Interrupted":"انقطع الاتصال","Too large":"الملف كبير جدًا","Too many pages":"عدد الصفحات كبير جدًا","Some pages are missing. Send them again":"بعض الصفحات ناقصة، أعد الإرسال"}}}[document.documentElement.lang];
 const $=id=>document.getElementById(id);
 document.querySelectorAll("[data-t]").forEach(e=>e.textContent=T[e.dataset.t]);
 $("title").placeholder=T.title;$("title").setAttribute("aria-label",T.title);$("words").setAttribute("aria-label",T.text);
@@ -98,7 +99,7 @@ async function news(){
     const r=await fetch("state",{cache:"no-store"});if(!r.ok)throw 0;
     const s=await r.json();
     $("link").textContent=T.on;$("link").className="";
-    $("pc").textContent=s.pc||"apex-launch";
+    $("pc").textContent=s.pc||"apex-launch";$("screen").hidden=!s.screen;
     const now=JSON.stringify(s);
     if(now!==known){known=now;
       $("offered").replaceChildren(...s.files.map((f,i)=>{const li=document.createElement("li"),a=document.createElement("a"),n=document.createElement("span"),z=document.createElement("span");a.href="file/"+i;a.setAttribute("download",f.name);n.className="name";n.textContent=f.name;z.className="note";z.textContent=size(f.size);z.dir="ltr";a.append(n,z);li.append(a);return li}));
