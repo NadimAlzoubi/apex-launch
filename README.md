@@ -15,6 +15,8 @@ other computers. It is written in Rust with a native UI
 
 <p dir="rtl" align="right">مشغّل برامج وبحث فوري عن الملفات في Windows، يعمل دون إنترنت، وواجهته بالعربية أو الإنجليزية. يدعم البحث بالأسماء العربية، والكتابة من اليمين إلى اليسار، وتصحيح النص المكتوب بلغة لوحة المفاتيح الخطأ. وفيه أدوات PDF كاملة، وإعادة تسمية جماعية، وتبادل الملفات والنصوص مع الهاتف برمز QR، واستخدام الهاتف ماسحًا ضوئيًا، وعرض شاشة الكمبيوتر على الهاتف والتحكم بها.</p>
 
+**[Website and documentation](https://nadimalzoubi.github.io/apex-launch/)**, also in Arabic.
+
 **[Download the installer](https://github.com/NadimAlzoubi/apex-launch/releases/latest)**
 for Windows 10 or 11 (64-bit). It is not code-signed, so Windows may warn before
 it starts: choose *More info*, then *Run anyway*.
@@ -274,6 +276,7 @@ cargo build --release -p app-ui --no-default-features --features tool-qr
 | `crates/app-ui` | Window, tray, hotkey, clipboard, Windows integration |
 | `scripts` | Build, vendoring, signing, installation |
 | `installer` | Inno Setup script |
+| `website` | The page on GitHub Pages, one file. Its download link and checksum name a release, so update them with each one |
 
 To add a conversion, implement `core_engine::convert::Converter` and register
 it in `Registry::with_defaults`. To add a tool, write a function that takes an
