@@ -5,6 +5,8 @@
 //! the first question, and the memory is freed soon after the last one.
 
 pub mod contents;
+mod forms;
+mod pdf;
 mod query;
 mod walk;
 
@@ -23,7 +25,7 @@ use crate::index::Hit;
 use crate::os;
 use contents::{Place, Text};
 use query::{Conditions, Matcher};
-pub use query::{Order, Query, What};
+pub use query::{Order, Query, What, date};
 use walk::{Catalog, Running, Walk, join};
 
 /// Entries compared before looking whether something else is wanted.

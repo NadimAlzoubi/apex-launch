@@ -13,7 +13,18 @@ max_results = 40
 # Show a search button on the taskbar.
 taskbar_button = true
 
+# "system" follows Windows; or "en" / "ar".
+language = "system"
+
+# Show the selected file next to the results.
+preview = true
+
+# Remember searches that led to something, for Ctrl+H.
+search_history = true
+
 [appearance]
+# "system" follows Windows; or "dark" / "light".
+theme = "system"
 accent = "#7C8CFF"
 # "system" follows the Windows "Show animations" setting; or "on" / "off".
 reduced_motion = "system"

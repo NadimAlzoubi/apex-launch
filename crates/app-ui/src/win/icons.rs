@@ -8,10 +8,13 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui::{self, ColorImage, TextureHandle, TextureId, TextureOptions};
 use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, ReleaseDC,
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, GetObjectW,
+    ReleaseDC,
 };
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
-use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY};
+use windows::Win32::UI::Shell::{
+    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY,
+};
 use windows::core::PCWSTR;
 
 use super::switcher::OpenWindow;
@@ -35,8 +38,7 @@ impl Icons {
         let (requests, incoming) = unbounded::<(String, String)>();
         let (outgoing, results) = unbounded();
         std::thread::spawn(move || {
-            // SAFETY: first COM call on this thread, which lives as long as the app.
-            let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            prepare_thread();
             for (key, item) in incoming {
                 if let Some(image) = load(&item) {
                     if outgoing.send((key, image)).is_err() {
@@ -103,21 +105,44 @@ fn source(hit: &Hit) -> Option<(String, String)> {
     }
 }
 
+/// Call first on a thread that loads images, and lives as long as the app.
+pub fn prepare_thread() {
+    // SAFETY: first COM call on this thread.
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+}
+
 fn load(item: &str) -> Option<ColorImage> {
+    image(item, SIZE_PIXELS, SIIGBF_ICONONLY)
+}
+
+/// The picture Explorer shows instead of an icon, at most `side` pixels.
+pub fn thumbnail(path: &str, side: i32) -> Option<ColorImage> {
+    image(path, side, SIIGBF_THUMBNAILONLY)
+}
+
+fn image(item: &str, side: i32, flags: SIIGBF) -> Option<ColorImage> {
     let name = wide(item);
-    let side = SIZE_PIXELS as usize;
-    let mut pixels = vec![0u8; side * side * 4];
+    let (mut pixels, width, height);
     // SAFETY: COM is initialised on this thread; the bitmap and the device
     // context are released; `pixels` holds the size described in `info`.
     unsafe {
         let factory: IShellItemImageFactory =
             SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None).ok()?;
-        let bitmap = factory.GetImage(SIZE { cx: SIZE_PIXELS, cy: SIZE_PIXELS }, SIIGBF_ICONONLY).ok()?;
+        let bitmap = factory.GetImage(SIZE { cx: side, cy: side }, flags).ok()?;
+        let mut shape = BITMAP::default();
+        let size = size_of::<BITMAP>() as i32;
+        let known = GetObjectW(bitmap.into(), size, Some((&raw mut shape).cast())) != 0;
+        (width, height) = (shape.bmWidth, shape.bmHeight.abs());
+        if !known || !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
+            let _ = DeleteObject(bitmap.into());
+            return None;
+        }
+        pixels = vec![0u8; width as usize * height as usize * 4];
         let mut info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: SIZE_PIXELS,
-                biHeight: -SIZE_PIXELS, // top row first
+                biWidth: width,
+                biHeight: -height, // top row first
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB.0,
@@ -130,14 +155,14 @@ fn load(item: &str) -> Option<ColorImage> {
             screen,
             bitmap,
             0,
-            SIZE_PIXELS as u32,
+            height as u32,
             Some(pixels.as_mut_ptr().cast()),
             &mut info,
             DIB_RGB_COLORS,
         );
         ReleaseDC(None, screen);
         let _ = DeleteObject(bitmap.into());
-        if rows != SIZE_PIXELS {
+        if rows != height {
             return None;
         }
     }
@@ -148,7 +173,7 @@ fn load(item: &str) -> Option<ColorImage> {
             pixel[3] = 255;
         }
     }
-    Some(ColorImage::from_rgba_premultiplied([side, side], &pixels))
+    Some(ColorImage::from_rgba_premultiplied([width as usize, height as usize], &pixels))
 }
 
 #[cfg(test)]

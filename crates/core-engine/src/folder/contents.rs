@@ -6,7 +6,9 @@ use std::io::Read;
 use regex_automata::meta::Regex;
 use regex_automata::util::syntax;
 
+use super::pdf;
 use crate::filters::Kind;
+use crate::toolbox::walk::is_local;
 
 /// Enough to recognise text, and small enough to ask a server for in one go.
 const FIRST: usize = 64 * 1024;
@@ -74,7 +76,7 @@ fn variants(c: char) -> &'static str {
     match c {
         'ا' | 'أ' | 'إ' | 'آ' | 'ٱ' => "اأإآٱ",
         'ى' | 'ي' | 'ی' => "ىيی",
-        'ة' | 'ه' => "ةه",
+        'ة' | 'ه' | 'ھ' => "ةهھ",
         'ك' | 'ک' => "كک",
         _ => "",
     }
@@ -145,6 +147,15 @@ impl Text {
         cancelled: &dyn Fn() -> bool,
     ) -> Option<Place> {
         let mut file = File::open(path).ok()?;
+        if has_extension(name, "pdf") {
+            if size > MOST_UNPACKED {
+                return None;
+            }
+            buffer.clear();
+            file.read_to_end(buffer).ok()?;
+            let text = pdf::text(buffer, usize::MAX, cancelled)?;
+            return self.place(text.as_bytes(), 0).map(|p| Place { line: 0, ..p });
+        }
         if let Some(parts) = document_parts(name) {
             if size > MOST_UNPACKED {
                 return None;
@@ -231,6 +242,59 @@ fn utf16(bytes: &[u8]) -> Option<bool> {
     }
 }
 
+/// The beginning of the text in a file, about `limit` bytes. `None` when it has
+/// none, or when reading it would download it first.
+pub fn preview(path: &str, kind: Kind, limit: usize, cancelled: &dyn Fn() -> bool) -> Option<String> {
+    let name = path.rsplit('\\').next()?;
+    let mut file = File::open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !is_searchable(kind, name) || !metadata.is_file() || !is_local(&metadata) {
+        return None;
+    }
+    let is_pdf = has_extension(name, "pdf");
+    let parts = document_parts(name);
+    let mut bytes = Vec::new();
+    let mut text = if is_pdf || parts.is_some() {
+        if metadata.len() > MOST_UNPACKED {
+            return None;
+        }
+        file.read_to_end(&mut bytes).ok()?;
+        match parts {
+            Some(parts) => {
+                let mut text = String::new();
+                for xml in unzip(&bytes, parts) {
+                    text += &plain(&xml);
+                    if text.len() > limit || cancelled() {
+                        break;
+                    }
+                }
+                text
+            }
+            None => pdf::text(&bytes, limit, cancelled)?,
+        }
+    } else {
+        file.take(limit as u64).read_to_end(&mut bytes).ok()?;
+        if let Some(big_endian) = utf16(&bytes) {
+            let pairs = bytes[2..].as_chunks::<2>().0.iter();
+            let units =
+                pairs.map(|p| if big_endian { u16::from_be_bytes(*p) } else { u16::from_le_bytes(*p) });
+            char::decode_utf16(units).map(|c| c.unwrap_or('\u{FFFD}')).collect()
+        } else if bytes.contains(&0) {
+            return None;
+        } else {
+            let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+            decode(bytes).trim_end_matches('\u{FFFD}').to_owned()
+        }
+    };
+    text.truncate(text.floor_char_boundary(limit));
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// False for a file that is only in the cloud and would be downloaded first.
+pub fn is_available(metadata: &std::fs::Metadata) -> bool {
+    is_local(metadata)
+}
+
 /// Files that cannot contain searchable text are not even opened.
 pub fn is_searchable(kind: Kind, name: &str) -> bool {
     const NEVER: [&str; 26] = [
@@ -238,7 +302,7 @@ pub fn is_searchable(kind: Kind, name: &str) -> bool {
         "so", "ttf", "otf", "woff", "woff2", "eot", "vmdk", "vhd", "vhdx", "doc", "xls", "ppt",
     ];
     match kind {
-        Kind::App | Kind::Folder | Kind::Audio | Kind::Video | Kind::Archive | Kind::Pdf => false,
+        Kind::App | Kind::Folder | Kind::Audio | Kind::Video | Kind::Archive => false,
         Kind::Image => has_extension(name, "svg"),
         _ => !NEVER.iter().any(|e| has_extension(name, e)),
     }
@@ -439,5 +503,24 @@ mod tests {
         }
         assert_eq!(find("text", "broken.docx", b"PK\x05\x06 not a zip text"), None);
         assert_eq!(find("text", "empty.xlsx", b""), None);
+    }
+
+    #[test]
+    fn previews_show_the_beginning() {
+        let dir = tempfile::tempdir().unwrap();
+        let show = |name: &str, data: &[u8], kind| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, data).unwrap();
+            preview(path.to_str().unwrap(), kind, 16, &|| false)
+        };
+        assert_eq!(
+            show("a.txt", "\u{FEFF}سلام\nabcdefghijk".as_bytes(), Kind::Document).unwrap(),
+            "سلام\nabcd"
+        );
+        assert_eq!(show("b.txt", b"\xFF\xFEh\0i\0", Kind::Document).unwrap(), "hi");
+        assert_eq!(show("c.txt", b"a\0b", Kind::Document), None);
+        assert_eq!(show("d.exe", b"text", Kind::Other), None);
+        assert_eq!(show("e.pdf", b"%PDF-1.4 broken", Kind::Pdf), None);
+        assert_eq!(preview(r"C:\no such file.txt", Kind::Document, 16, &|| false), None);
     }
 }

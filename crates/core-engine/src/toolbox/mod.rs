@@ -21,7 +21,7 @@ pub mod process;
 mod services;
 mod startup;
 mod task;
-mod walk;
+pub(crate) mod walk;
 
 #[cfg(feature = "tool-bench")]
 mod bench;
@@ -56,6 +56,7 @@ use parking_lot::Mutex;
 use crate::browse;
 use crate::rank::Ranker;
 
+pub use help::help_texts;
 pub use task::{Done, Failure, Question, Task};
 
 /// What a tool is given.
@@ -101,6 +102,13 @@ pub struct Spec {
     /// Run again after this long, for as long as it is on screen.
     live: Option<Duration>,
     build: fn() -> Box<dyn Tool>,
+}
+
+impl Spec {
+    /// Whether it keeps measuring while it is on screen.
+    pub fn is_live(&self) -> bool {
+        self.live.is_some()
+    }
 }
 
 const fn spec(
@@ -414,6 +422,8 @@ struct Job {
 pub struct Reply {
     pub generation: u64,
     pub output: Output,
+    /// False while the tool is still working on it.
+    pub finished: bool,
 }
 
 type OnReply = dyn Fn(Reply) + Send + Sync;
@@ -474,9 +484,9 @@ fn work(jobs: &Receiver<Job>, env: &Environment, reply: &OnReply, latest: &Atomi
             job = newer;
         }
         let current = || latest.load(Ordering::Relaxed) == job.token;
-        let send = |output| {
+        let send = |output, finished| {
             if current() {
-                reply(Reply { generation: job.generation, output });
+                reply(Reply { generation: job.generation, output, finished });
             }
         };
         if current() {
@@ -485,10 +495,10 @@ fn work(jobs: &Receiver<Job>, env: &Environment, reply: &OnReply, latest: &Atomi
                 query: &job.query,
                 started: job.started,
                 env,
-                report: &send,
+                report: &|output| send(output, false),
                 cancelled: &|| !current(),
             });
-            send(output);
+            send(output, true);
         }
         next = match job.spec.live {
             Some(pause) if current() => match jobs.recv_timeout(pause) {
@@ -561,6 +571,7 @@ mod tests {
         toolbox.ask(7, find("pw").unwrap(), "16", false);
         let reply = replies.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!((reply.generation, reply.output.rows[0].title.len()), (7, 16));
+        assert!(reply.finished);
         toolbox.close();
         assert!(!toolbox.is_running());
         // The thread held the only other reference to the environment.

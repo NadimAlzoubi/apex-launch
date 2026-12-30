@@ -226,6 +226,7 @@ begin
   if not LoadStringsFromFile(ExpandConstant('{tmp}\default-config.toml'), Lines) then Exit;
   for I := 0 to GetArrayLength(Lines) - 1 do begin
     if Lines[I] = 'hotkey = "Alt+Space"' then Lines[I] := 'hotkey = "' + HotkeyBox.Text + '"';
+    if (Lines[I] = 'language = "system"') and (ActiveLanguage = 'ar') then Lines[I] := 'language = "ar"';
     if (Lines[I] = 'enabled = true') and not ClipboardBox.Checked then Lines[I] := 'enabled = false';
   end;
   ForceDirectories(ExtractFileDir(ConfigFile));

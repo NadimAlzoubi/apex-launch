@@ -11,21 +11,21 @@ use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, POINT, RECT};
-use windows_sys::Win32::Graphics::Dwm::{
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
-};
+use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
 use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint,
+    MonitorFromRect,
 };
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, SendInput,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetWindowRect, MB_ICONERROR, MB_OK, MessageBoxW,
-    SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos,
-    SystemParametersInfoW,
+    GetCursorPos, GetForegroundWindow, GetWindowRect, ICON_BIG, ICON_SMALL, IsIconic, IsZoomed, LoadIconW,
+    MB_ICONERROR, MB_OK, MessageBoxW, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    SendMessageW, SetForegroundWindow, SetWindowPos, SystemParametersInfoW, WM_SETICON,
 };
 
 /// Press and release a key by sending `(virtual key, flags)` pairs.
@@ -95,6 +95,21 @@ pub fn error_box(message: &str) {
     unsafe { MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR) };
 }
 
+/// Whether Windows itself is in Arabic, of whatever country.
+pub fn speaks_arabic() -> bool {
+    const ARABIC: u16 = 0x01;
+    // SAFETY: no preconditions. The low ten bits are the language.
+    unsafe { GetUserDefaultUILanguage() & 0x3FF == ARABIC }
+}
+
+/// The Windows "Choose your app mode" setting.
+pub fn apps_are_dark() -> bool {
+    use core_engine::os::{Hive, Key};
+    let personal = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+    let light = Key::open(Hive::User, personal).and_then(|key| key.value("AppsUseLightTheme"));
+    light.is_none_or(|value| value.data.first() == Some(&0))
+}
+
 /// The Windows "Show animations in Windows" setting.
 pub fn animations_enabled() -> bool {
     let mut enabled = 1i32;
@@ -125,23 +140,91 @@ pub fn activate(window: WindowId) {
     unsafe { SetForegroundWindow(window as HWND) };
 }
 
-/// The panel draws its own rounded corners and shadow; stop Windows 11 from
-/// adding a second set around the transparent window. No effect on Windows 10.
-pub fn disable_system_corners(window: WindowId) {
-    let preference = DWMWCP_DONOTROUND;
-    // SAFETY: the attribute expects one i32-sized value.
+/// Show the program's icon in the title bar and in Alt+Tab.
+pub fn set_icon(window: WindowId) {
+    // SAFETY: resource 1 is the icon embedded by build.rs; it is never freed.
     unsafe {
-        DwmSetWindowAttribute(
-            window as HWND,
-            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-            (&raw const preference).cast(),
-            size_of_val(&preference) as u32,
-        )
-    };
+        let icon = LoadIconW(GetModuleHandleW(null()), std::ptr::without_provenance(1));
+        for size in [ICON_SMALL, ICON_BIG] {
+            SendMessageW(window as HWND, WM_SETICON, size as usize, icon as isize);
+        }
+    }
+}
+
+pub fn is_minimized(window: WindowId) -> bool {
+    // SAFETY: only reads the state of our own window.
+    unsafe { IsIconic(window as HWND) != 0 }
+}
+
+/// Where a window is, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Placement {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl Placement {
+    pub fn parse(text: &str) -> Option<Self> {
+        let numbers: Vec<i32> = text.split_whitespace().map(|n| n.parse().ok()).collect::<Option<_>>()?;
+        let [x, y, width, height] = numbers[..] else { return None };
+        let sane = (100..=20_000).contains(&width)
+            && (100..=20_000).contains(&height)
+            && [x, y].iter().all(|n| (-100_000..=100_000).contains(n));
+        sane.then_some(Self { x, y, width, height })
+    }
+
+    /// Of the window, unless it is minimized or maximized.
+    pub fn of(window: WindowId) -> Option<Self> {
+        let window = window as HWND;
+        let mut rect = RECT::default();
+        // SAFETY: `rect` is a live local; stale handles make the calls fail.
+        let known = unsafe {
+            IsIconic(window) == 0 && IsZoomed(window) == 0 && GetWindowRect(window, &mut rect) != 0
+        };
+        known.then(|| Self {
+            x: rect.left,
+            y: rect.top,
+            width: rect.right - rect.left,
+            height: rect.bottom - rect.top,
+        })
+    }
+
+    /// Whether its title bar can be reached on one of the monitors.
+    fn is_reachable(self) -> bool {
+        let bar =
+            RECT { left: self.x + 40, top: self.y + 8, right: self.x + self.width - 40, bottom: self.y + 24 };
+        // SAFETY: only reads `bar`.
+        unsafe { !MonitorFromRect(&bar, MONITOR_DEFAULTTONULL).is_null() }
+    }
+}
+
+impl std::fmt::Display for Placement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {} {} {}", self.x, self.y, self.width, self.height)
+    }
+}
+
+/// Leave the window where the user put it. The first time, or when that monitor
+/// is gone, use `saved`, or the middle of the current monitor.
+pub fn place(window: WindowId, saved: Option<Placement>) {
+    let current = Placement::of(window);
+    if is_minimized(window) || current.is_none_or(Placement::is_reachable) {
+        return;
+    }
+    let Some(to) = saved.filter(|p| p.is_reachable()) else { return place_on_active_monitor(window) };
+    // SAFETY: tolerates stale handles.
+    unsafe {
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+        // Moving first lets the window take on the monitor's DPI.
+        SetWindowPos(window as HWND, null_mut(), to.x, to.y, 0, 0, flags | SWP_NOSIZE);
+        SetWindowPos(window as HWND, null_mut(), to.x, to.y, to.width, to.height, flags);
+    }
 }
 
 /// Centre the window in the upper part of the monitor holding the pointer.
-pub fn place_on_active_monitor(window: WindowId) {
+fn place_on_active_monitor(window: WindowId) {
     let window = window as HWND;
     let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
     // SAFETY: all pointers refer to live, correctly sized locals.
@@ -162,5 +245,19 @@ pub fn place_on_active_monitor(window: WindowId) {
         let x = area.left + (area.right - area.left - width) / 2;
         let y = area.top + ((area.bottom - area.top) / 6).min((area.bottom - area.top - height).max(0));
         SetWindowPos(window, null_mut(), x, y, 0, 0, flags);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Placement;
+
+    #[test]
+    fn placements_survive_saving() {
+        let placement = Placement { x: -1200, y: 40, width: 764, height: 599 };
+        assert_eq!(Placement::parse(&placement.to_string()), Some(placement));
+        for damaged in ["", "1 2 3", "1 2 3 x", "0 0 5 5", "0 0 800 600 1", "-2147483648 0 800 600"] {
+            assert_eq!(Placement::parse(damaged), None, "{damaged}");
+        }
     }
 }

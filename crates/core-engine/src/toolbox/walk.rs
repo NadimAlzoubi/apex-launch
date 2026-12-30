@@ -3,11 +3,9 @@
 use std::fs::{DirEntry, Metadata};
 use std::path::Path;
 
-#[cfg(any(feature = "tool-disk", feature = "tool-dupes"))]
 /// Online-only files (OneDrive and the like) are downloaded when read.
 const NOT_LOCAL: u32 = 0x1000 | 0x0004_0000 | 0x0040_0000;
 
-#[cfg(any(feature = "tool-disk", feature = "tool-dupes"))]
 pub fn is_local(metadata: &Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     metadata.file_attributes() & NOT_LOCAL == 0

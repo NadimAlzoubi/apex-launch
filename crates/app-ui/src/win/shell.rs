@@ -7,8 +7,12 @@ use std::ptr::{null, null_mut};
 use core_engine::actions::Action;
 use core_engine::index::{App, Source};
 use core_engine::os;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
-use windows::Win32::UI::Shell::{OAIF_EXEC, OPENASINFO, SHOpenWithDialog};
+use windows::Win32::UI::Shell::{
+    FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, OAIF_EXEC, OPENASINFO,
+    SHOpenWithDialog, SIGDN_FILESYSPATH,
+};
 use windows::core::PCWSTR;
 use windows_sys::Win32::Foundation::{ERROR_CANCELLED, ERROR_SUCCESS, GetLastError, HWND};
 use windows_sys::Win32::System::Power::SetSuspendState;
@@ -239,6 +243,23 @@ pub fn open_with(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Let the user choose a folder; `None` when they cancel. Call in the
+/// background: it returns when the dialog has closed.
+pub fn pick_folder(owner: WindowId) -> Option<String> {
+    let owner = windows::Win32::Foundation::HWND(owner as _);
+    // SAFETY: COM is initialised on this thread; the string is copied and freed.
+    unsafe {
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let options = dialog.GetOptions().ok()?;
+        dialog.SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
+        dialog.Show(Some(owner)).ok()?;
+        let path = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let text = path.to_string().ok();
+        CoTaskMemFree(Some(path.as_ptr().cast()));
+        text
+    }
+}
+
 /// Open the containing folder with the item selected.
 pub fn reveal(path: &str) -> Result<(), String> {
     let text = wide(path);
@@ -285,6 +306,8 @@ pub fn run(action: Action) -> Result<(), String> {
         Action::OpenTerminal => return system(r"WindowsPowerShell\v1.0\powershell.exe", None),
         Action::RebuildIndex
         | Action::ClearClipboardHistory
+        | Action::ClearSearchHistory
+        | Action::Preferences
         | Action::EditConfig
         | Action::ReloadConfig
         | Action::Quit => return Err("handled by the app".into()),

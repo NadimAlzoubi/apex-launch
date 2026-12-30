@@ -30,7 +30,8 @@ unknown publisher.
 | Show how to pin to the taskbar | `pin` | On |
 
 On a first installation it also asks for the shortcut key and whether to keep a
-clipboard history. An existing `config.toml` keeps these choices; only the
+clipboard history. If the installer runs in Arabic, so does the program;
+otherwise it follows the language of Windows. An existing `config.toml` keeps these choices; only the
 startup setting follows the installer.
 
 ## Pinning to the taskbar
@@ -47,7 +48,7 @@ menu shortcut.
 ## Without questions
 
 ```powershell
-apex-launch-0.4.0-setup.exe /VERYSILENT /TASKS="startup,startmenu,path" /HOTKEY="Ctrl+Space" /CLIPBOARD=off
+apex-launch-0.5.0-setup.exe /VERYSILENT /TASKS="startup,startmenu,path" /HOTKEY="Ctrl+Space" /CLIPBOARD=off
 ```
 
 `/NOSTART` does not start the program afterwards. `/HOTKEY` accepts

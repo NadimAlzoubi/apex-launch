@@ -8,6 +8,7 @@ use core_engine::keyboard;
 use crossbeam_channel::{Receiver, unbounded};
 
 use crate::edit::Edit;
+use crate::i18n::tr;
 use crate::menu::{Choice, Entry, Menu};
 
 /// Rows that are kept; the count of all matches is shown anyway.
@@ -288,6 +289,11 @@ impl FolderTab {
         Some(News::Hits(reply.hits, corrected))
     }
 
+    /// Whether hiding the window interrupted the search.
+    pub fn is_unfinished(&self) -> bool {
+        self.status.as_ref().is_none_or(|s| s.running)
+    }
+
     pub fn searches_contents(&self) -> bool {
         self.contents
     }
@@ -357,7 +363,7 @@ impl FolderTab {
     pub fn menu(&self, group: Option<Group>, text: &str) -> Menu {
         let entry = |label: String, setting, chosen: bool| Entry {
             choice: Choice::Folder(setting),
-            label: label.into(),
+            label: tr(&label).into_owned().into(),
             keys: if chosen { "current" } else { "" },
         };
         let (title, entries): (&str, Vec<Entry>) = match group {
@@ -397,7 +403,7 @@ impl FolderTab {
             }
         };
         let selected = entries.iter().position(|e| e.keys == "current").unwrap_or(0);
-        Menu { title: title.into(), entries, selected }
+        Menu { title: tr(title).into(), entries, selected }
     }
 }
 

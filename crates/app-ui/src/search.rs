@@ -13,7 +13,7 @@ use core_engine::keyboard;
 use core_engine::rank::Ranker;
 use core_engine::router::{self, Route};
 use core_engine::store::{Clip, Snippet, Store};
-use core_engine::toolbox;
+use core_engine::toolbox::{self, Effect};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use parking_lot::{Mutex, RwLock};
 
@@ -111,6 +111,31 @@ pub struct Row {
     pub detail: String,
     pub highlight: Vec<u32>,
     pub item: Item,
+}
+
+impl Row {
+    /// Whether the title and the detail are messages of this program. Names of
+    /// files and texts of the user must be shown as they are.
+    pub fn is_translated(&self) -> (bool, bool) {
+        match &self.item {
+            Item::Action(_) | Item::Hint { .. } => (true, true),
+            Item::SaveSnippet { .. } => (true, false),
+            Item::Hit(hit) => (false, hit.kind == Kind::App),
+            Item::Clip(_) => (false, true),
+            Item::Tool { row, .. } => {
+                // A row about "D:\\Documents" is not about documents.
+                let choices = row.more.iter().map(|choice| &choice.effect).chain([&row.effect]);
+                let is_name = choices.into_iter().any(|effect| match effect {
+                    Effect::Open(text) | Effect::Reveal(text) | Effect::Copy(text) | Effect::Input(text) => {
+                        text.trim_end_matches('\\').ends_with(&self.title)
+                    }
+                    _ => false,
+                });
+                (!is_name, true)
+            }
+            _ => (false, false),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

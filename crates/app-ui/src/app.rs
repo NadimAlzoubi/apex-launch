@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use core_engine::actions::{self, Action};
-use core_engine::config::{ClipboardConfig, Config, Hotkey, ReducedMotion};
+use core_engine::config::{ClipboardConfig, Config, Hotkey, ReducedMotion, ThemeChoice};
 use core_engine::convert::Registry;
 use core_engine::filters::{Filter, Kind};
 use core_engine::index::service::Indexer;
@@ -23,14 +23,17 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::edit::Edit;
 use crate::folder::{self, FolderTab, News, Setting};
+use crate::i18n;
 use crate::menu::{Choice, Menu};
+use crate::preview::Preview;
 use crate::search::{self, Item, Request, Response, Row, Scope, Section, Shared};
+use crate::settings::{self, Change, Field};
 use crate::text::{TextEngine, is_rtl_char};
 use crate::theme::{self, Theme};
 use crate::view::Motion;
 use crate::win::host::{Callbacks, Event, Host};
 use crate::win::icons::Icons;
-use crate::win::{self, WindowId, clipboard, shell, switcher};
+use crate::win::{self, Placement, WindowId, clipboard, shell, switcher};
 
 const CLIPBOARD_BUSY: &str = "The clipboard is in use by another program";
 /// Clicking the taskbar button takes the focus first, which hides the window; the
@@ -38,6 +41,7 @@ const CLIPBOARD_BUSY: &str = "The clipboard is in use by another program";
 const SAME_CLICK: Duration = Duration::from_millis(500);
 /// Look for newly installed apps when showing after this long.
 const APPS_AGE: Duration = Duration::from_secs(600);
+const PAST_SEARCHES: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -70,6 +74,8 @@ pub(crate) struct Running {
     pub spec: &'static Spec,
     /// `None` until it has something to show.
     pub output: Option<Output>,
+    /// False while it is working, or when hiding the window interrupted it.
+    finished: bool,
     query: String,
     started: bool,
     /// Read with the other keyboard layout, so it may be a wrong guess.
@@ -87,12 +93,15 @@ pub struct Launcher {
     toolbox: Toolbox,
     replies: Receiver<Reply>,
     clipboard_config: Arc<Mutex<ClipboardConfig>>,
-    config: Config,
+    pub(crate) config: Config,
 
     pub(crate) text: TextEngine,
     pub(crate) theme: Theme,
     pub(crate) motion: Motion,
     pub(crate) icons: Icons,
+    pub(crate) preview: Preview,
+    /// What the button under the pointer does.
+    pub(crate) tip: Option<&'static str>,
 
     pub(crate) edit: Edit,
     pub(crate) folder: FolderTab,
@@ -111,10 +120,22 @@ pub struct Launcher {
     pub(crate) corrected: Option<String>,
     pub(crate) confirm: Option<Confirm>,
     pub(crate) menu: Option<Menu>,
+    pub(crate) settings: Option<settings::Page>,
     pub(crate) notice: Option<(String, Instant)>,
     generation: u64,
 
     window: WindowId,
+    /// Where the window was when it was last hidden, also in earlier runs.
+    placement: Option<Placement>,
+    placement_file: PathBuf,
+    /// Closing the window only hides it, except after "Quit".
+    quitting: bool,
+    /// Stay open and in front, whatever is clicked. Until the program ends.
+    pub(crate) pinned: bool,
+    /// The dialog for choosing a folder has the focus.
+    dialog_open: bool,
+    /// To go back to when the new shortcut turns out to be taken.
+    previous_hotkey: Option<String>,
     previous_window: WindowId,
     pub(crate) visible: bool,
     /// Take the foreground in the next frame, once the window is visible.
@@ -137,7 +158,7 @@ impl Launcher {
             Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
             _ => return Err("no Win32 window".into()),
         };
-        win::disable_system_corners(window);
+        win::set_icon(window);
 
         let data = win::data_dir();
         let store = Store::open(&data.join("apex.db")).or_else(|e| {
@@ -202,6 +223,7 @@ impl Launcher {
         if let Some(problem) = &problem {
             host.notify(problem);
         }
+        let placement_file = data.join("window.txt");
         let mut launcher = Self {
             shared,
             host,
@@ -213,9 +235,11 @@ impl Launcher {
             replies,
             clipboard_config,
             text: TextEngine::new(),
-            theme: Theme::new(&config.appearance),
+            theme: Theme::new(&config.appearance, true),
             motion: Motion::default(),
             icons: Icons::start(ctx.clone()),
+            preview: Preview::start(ctx.clone()),
+            tip: None,
             config,
             edit: Edit::default(),
             folder: FolderTab::new(data.join("folders.txt"), {
@@ -233,9 +257,16 @@ impl Launcher {
             corrected: None,
             confirm: None,
             menu: None,
+            settings: None,
             notice: problem.map(|p| (p, Instant::now())),
             generation: 0,
             window,
+            placement: std::fs::read_to_string(&placement_file).ok().and_then(|t| Placement::parse(&t)),
+            placement_file,
+            quitting: false,
+            pinned: false,
+            dialog_open: false,
+            previous_hotkey: None,
             previous_window: 0,
             visible: false,
             needs_focus: false,
@@ -243,19 +274,33 @@ impl Launcher {
             lost_focus: None,
             apps_loaded: Instant::now(),
         };
+        launcher.dress(ctx);
         if show {
             launcher.show(ctx);
         }
         Ok(launcher)
     }
 
+    /// Put on the chosen theme, or the one Windows has now.
+    fn dress(&mut self, ctx: &egui::Context) {
+        let is_dark = match self.config.appearance.theme {
+            ThemeChoice::System => win::apps_are_dark(),
+            ThemeChoice::Dark => true,
+            ThemeChoice::Light => false,
+        };
+        self.theme = Theme::new(&self.config.appearance, is_dark);
+        // egui draws thin letters differently on a light background.
+        ctx.set_theme(if is_dark { egui::Theme::Dark } else { egui::Theme::Light });
+        // For the title bar.
+        let frame = if is_dark { egui::SystemTheme::Dark } else { egui::SystemTheme::Light };
+        ctx.send_viewport_cmd(ViewportCommand::SetTheme(frame));
+    }
+
+    /// Open the window as it was left: same text, results and selection.
     fn show(&mut self, ctx: &egui::Context) {
         if !self.visible {
+            self.dress(ctx);
             self.previous_window = switcher::current();
-            self.edit.set("");
-            self.scope = Scope::All;
-            self.confirm = None;
-            self.menu = None;
             self.icons.trim();
             if self.apps_loaded.elapsed() > APPS_AGE {
                 self.apps_loaded = Instant::now();
@@ -270,22 +315,67 @@ impl Launcher {
                 ReducedMotion::On => false,
                 ReducedMotion::Off => true,
             };
-            self.motion.restart(animate);
-            self.refresh();
-            win::place_on_active_monitor(self.window);
+            self.motion.enable(animate);
+            self.resume();
+            win::place(self.window, self.placement);
+            if win::is_minimized(self.window) {
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            }
         }
         ctx.send_viewport_cmd(ViewportCommand::Visible(true));
         self.needs_focus = true;
     }
 
+    /// Bring what is on screen up to date after the window was hidden.
+    fn resume(&mut self) {
+        if self.generation == 0 {
+            return self.refresh(); // opened for the first time
+        }
+        if self.scope != Scope::Folder || self.folder.on_path {
+            // Same query, same selection, newer index.
+            self.request();
+        } else if !self.answered || self.folder.is_unfinished() {
+            self.folder.ask(self.generation, self.edit.text(), false);
+        }
+        // A finished result stays, however long it took to get.
+        if self.tool.as_ref().is_some_and(|t| !t.finished || t.spec.is_live()) {
+            self.repeat_tool();
+        }
+    }
+
+    /// Remember where the window is, for the next start of the program.
+    fn save_placement(&mut self) {
+        let current = Placement::of(self.window);
+        if current.is_none() || current == self.placement {
+            return;
+        }
+        self.placement = current;
+        let text = current.map(|p| p.to_string()).unwrap_or_default();
+        if let Err(e) = std::fs::write(&self.placement_file, text) {
+            win::log(&format!("window position not saved: {e}"));
+        }
+    }
+
+    /// Something was started: get out of its way, unless asked to stay.
+    fn dismiss(&mut self, ctx: &egui::Context) {
+        if self.pinned {
+            self.menu = None;
+        } else {
+            self.hide(ctx);
+        }
+    }
+
     pub(crate) fn hide(&mut self, ctx: &egui::Context) {
+        self.save_placement();
         // Nothing keeps running or measuring behind a hidden window.
         self.toolbox.close();
         self.folder.rest();
-        if self.tool.take().is_some() {
-            self.sections.clear();
-            self.confirm = None;
-            self.menu = None;
+        self.enter_early = false;
+        // A question is asked again rather than left waiting.
+        self.confirm = None;
+        self.menu = None;
+        if let Some(page) = &mut self.settings {
+            page.captures = false;
         }
         self.visible = false;
         self.shared.on_screen.store(false, Ordering::Relaxed);
@@ -445,14 +535,18 @@ impl Launcher {
             return;
         };
         let query = query.to_owned();
-        self.toolbox.ask(self.generation, spec, &query, started);
-        self.tool = Some(Running { spec, output: None, query, started, guessed });
+        self.tool = Some(Running { spec, output: None, finished: false, query, started, guessed });
+        self.repeat_tool();
     }
 
     /// Run the current tool again, keeping what it shows until it answers.
     fn repeat_tool(&mut self) {
-        if let Some(tool) = &self.tool {
-            self.toolbox.ask(self.generation, tool.spec, &tool.query, tool.started);
+        if let Some(tool) = &mut self.tool {
+            tool.finished = false;
+            // Otherwise it runs as soon as the window opens.
+            if self.visible {
+                self.toolbox.ask(self.generation, tool.spec, &tool.query, tool.started);
+            }
         }
     }
 
@@ -509,27 +603,42 @@ impl Launcher {
     fn handle_events(&mut self, ctx: &egui::Context) {
         while let Ok(event) = self.events.try_recv() {
             match event {
-                Event::Toggle if self.visible => self.hide(ctx),
-                Event::TaskbarButton if self.visible => self.hide(ctx),
-                Event::TaskbarButton if self.lost_focus.take().is_some_and(|t| t.elapsed() < SAME_CLICK) => {}
+                Event::Toggle if self.visible && self.is_in_front() => self.hide(ctx),
+                // The click has just taken the focus away.
+                Event::TaskbarButton if self.visible && (self.is_in_front() || self.just_left()) => {
+                    self.hide(ctx);
+                }
+                Event::TaskbarButton if !self.visible && self.just_left() => {}
                 Event::Toggle | Event::Show | Event::TaskbarButton => self.show(ctx),
-                Event::Launched if self.visible => self.hide(ctx),
+                Event::Launched if self.visible => self.dismiss(ctx),
                 Event::Launched => {}
                 Event::TaskDone(task, result) => self.task_done(ctx, &task, result),
-                Event::SetTaskbarButton(shown) => match crate::save_flag("taskbar_button", shown) {
-                    Ok(()) => {
-                        self.config.taskbar_button = shown;
-                        self.host.set_taskbar_button(shown);
-                    }
-                    Err(e) => self.host.notify(&e),
-                },
+                Event::SetTaskbarButton(shown) => {
+                    self.save_settings(ctx, |config| config.taskbar_button = shown);
+                }
                 Event::RebuildIndex => self.perform(ctx, Action::RebuildIndex),
                 Event::EditConfig => self.perform(ctx, Action::EditConfig),
-                Event::SetStartup(enabled) => match crate::set_startup(enabled) {
-                    Ok(()) => self.config.startup = enabled,
-                    Err(e) => self.host.notify(&e),
-                },
+                Event::SetStartup(enabled) => self.save_settings(ctx, |config| config.startup = enabled),
+                Event::Preferences => self.perform(ctx, Action::Preferences),
+                Event::FolderPicked(folder) => {
+                    self.dialog_open = false;
+                    self.needs_focus = self.visible;
+                    if let Some(folder) = folder {
+                        self.save_settings(ctx, |config| settings::add_folder(config, &folder));
+                    }
+                }
                 Event::Quit => self.perform(ctx, Action::Quit),
+                Event::HotkeyUnavailable if self.previous_hotkey.is_some() => {
+                    let old = self.previous_hotkey.take().unwrap_or_default();
+                    let text = format!(
+                        "{} is used by another program, so the old shortcut stays",
+                        self.config.hotkey
+                    );
+                    self.save_settings(ctx, |config| config.hotkey = old);
+                    // Should the old one be taken as well, say so.
+                    self.previous_hotkey = None;
+                    self.set_notice(text);
+                }
                 Event::HotkeyUnavailable => {
                     let text = format!(
                         "{} is already used by another program. Choose another hotkey in config.toml, \
@@ -559,11 +668,152 @@ impl Launcher {
             let current = reply.generation == self.generation && self.visible;
             if let Some(tool) = self.tool.as_mut().filter(|_| current) {
                 tool.output = Some(reply.output);
+                tool.finished = reply.finished;
                 self.arrange();
                 if std::mem::take(&mut self.enter_early) {
                     self.run_selected(ctx, Mode::Open);
                 }
             }
+        }
+    }
+
+    fn is_in_front(&self) -> bool {
+        win::foreground_window() == self.window
+    }
+
+    fn just_left(&mut self) -> bool {
+        self.lost_focus.take().is_some_and(|t| t.elapsed() < SAME_CLICK)
+    }
+
+    /// Keep a search that led to something, for Ctrl+H.
+    fn remember_search(&self, item: &Item) {
+        let text = self.edit.text().trim();
+        // Notes and texts for a QR code are contents, not searches, whichever
+        // row was chosen in the end.
+        let is_private = self.tool.as_ref().is_some_and(|t| matches!(t.spec.name, "pw" | "note" | "qr"))
+            || matches!(
+                item,
+                Item::Clip(_) | Item::Snippet(_) | Item::SaveSnippet { .. } | Item::Hint { .. }
+            );
+        let is_search = !text.starts_with(';') && text.chars().count() > 1;
+        if self.config.search_history
+            && is_search
+            && !is_private
+            && !(self.scope == Scope::Folder && self.folder.on_path)
+            && let Err(e) = self.shared.store.lock().record_search(text)
+        {
+            win::log(&format!("search not saved: {e}"));
+        }
+    }
+
+    /// Offer the earlier searches.
+    pub(crate) fn open_past(&mut self) {
+        let searches = self.shared.store.lock().searches(PAST_SEARCHES).unwrap_or_default();
+        if searches.is_empty() {
+            return self.set_notice("Nothing was searched for yet");
+        }
+        self.menu = Some(Menu::of_past(&searches));
+    }
+
+    pub(crate) fn clear_text(&mut self) {
+        self.edit.set("");
+        self.refresh();
+    }
+
+    pub(crate) fn toggle_window_pin(&mut self) {
+        self.pinned = !self.pinned;
+        self.set_notice(if self.pinned {
+            "The window stays open and on top"
+        } else {
+            "The window closes when you click elsewhere"
+        });
+    }
+
+    pub(crate) fn toggle_preview(&mut self, ctx: &egui::Context) {
+        self.save_settings(ctx, |config| config.preview = !config.preview);
+        if self.config.preview && ctx.content_rect().width() < theme::PREVIEW_FROM {
+            self.set_notice("Make the window wider to see the preview");
+        }
+    }
+
+    /// Change config.toml and act on it.
+    fn save_settings(&mut self, ctx: &egui::Context, change: impl FnOnce(&mut Config)) {
+        match crate::change_config(change) {
+            Ok(config) => self.apply_config(ctx, config),
+            Err(e) => {
+                let text = format!("Not saved: {}", e.lines().next().unwrap_or_default());
+                if !self.visible {
+                    self.host.notify(&text);
+                }
+                self.set_notice(text);
+            }
+        }
+    }
+
+    pub(crate) fn change_setting(&mut self, ctx: &egui::Context, field: Field, change: Change) {
+        match field {
+            Field::Hotkey => {
+                if let Some(page) = &mut self.settings {
+                    page.captures = true;
+                }
+            }
+            Field::AddFolder if !self.dialog_open => {
+                self.dialog_open = true;
+                let (reports, wake, window) = (self.reports.clone(), ctx.clone(), self.window);
+                self.in_background(move || {
+                    let _ = reports.send(Event::FolderPicked(shell::pick_folder(window)));
+                    wake.request_repaint();
+                    Ok(())
+                });
+            }
+            Field::AddFolder => {}
+            Field::File => self.perform(ctx, Action::EditConfig),
+            Field::Folder(at) => {
+                // By name: the file may have been edited in the meantime.
+                let Some(folder) = self.config.index.roots.get(at).cloned() else { return };
+                self.save_settings(ctx, |config| config.index.roots.retain(|r| *r != folder));
+            }
+            field => self.save_settings(ctx, |config| settings::change(config, field, change)),
+        }
+    }
+
+    fn settings_key(&mut self, ctx: &egui::Context, key: Key, repeat: bool, modifiers: Modifiers) {
+        let entries = settings::entries(&self.config);
+        let Some(page) = &mut self.settings else { return };
+        if page.captures {
+            if key == Key::Escape {
+                page.captures = false;
+            } else if let Some(hotkey) = settings::hotkey(key, modifiers) {
+                page.captures = false;
+                if hotkey != self.config.hotkey {
+                    let old = self.config.hotkey.clone();
+                    self.save_settings(ctx, |config| config.hotkey = hotkey);
+                    self.previous_hotkey = Some(old);
+                }
+            } else {
+                self.set_notice("Use Ctrl, Alt or Shift with a letter, digit, F key or Space");
+            }
+            return;
+        }
+        let count = entries.len();
+        page.selected = page.selected.min(count - 1);
+        let field = entries[page.selected].field;
+        // "More" is where the next choice is drawn.
+        let (more, less) = if i18n::is_arabic() {
+            (Key::ArrowLeft, Key::ArrowRight)
+        } else {
+            (Key::ArrowRight, Key::ArrowLeft)
+        };
+        let is_value = !matches!(field, Field::Hotkey | Field::Folder(_) | Field::AddFolder | Field::File);
+        match key {
+            Key::Escape => self.settings = None,
+            Key::Comma if modifiers.ctrl && !repeat => self.settings = None,
+            Key::ArrowDown | Key::Tab if !modifiers.shift => page.selected = (page.selected + 1) % count,
+            Key::ArrowUp | Key::Tab => page.selected = (page.selected + count - 1) % count,
+            key if key == more && is_value => self.change_setting(ctx, field, Change::Next),
+            key if key == less && is_value => self.change_setting(ctx, field, Change::Previous),
+            Key::Enter | Key::Space if !repeat => self.change_setting(ctx, field, Change::Next),
+            _ => {}
         }
     }
 
@@ -582,6 +832,7 @@ impl Launcher {
             }
         }
         let Some(item) = self.selected_item().cloned() else { return };
+        self.remember_search(&item);
         match item {
             Item::Tool { row, .. } => self.apply(ctx, row.effect.clone()),
             Item::Run { file, arguments } => match actions::command_risk(&file) {
@@ -595,7 +846,7 @@ impl Launcher {
             },
             Item::Answer(value) => {
                 self.copy(&value, "Copied result");
-                self.hide(ctx);
+                self.dismiss(ctx);
             }
             Item::Hit(hit) => {
                 let app = self.app_of(&hit);
@@ -620,7 +871,7 @@ impl Launcher {
                 if mode == Mode::Admin {
                     return self.launch_elevated(ctx, launch);
                 }
-                self.hide(ctx);
+                self.dismiss(ctx);
                 self.in_background(move || match file {
                     Some(file) if mode == Mode::Reveal => shell::reveal(&file),
                     _ => launch.run(),
@@ -628,7 +879,7 @@ impl Launcher {
             }
             Item::Window(window) => {
                 switcher::activate(window.id);
-                self.hide(ctx);
+                self.dismiss(ctx);
             }
             Item::Action(action) if action.info().confirm.is_some() => {
                 let info = action.info();
@@ -671,7 +922,7 @@ impl Launcher {
         if mode == Mode::Admin {
             return self.launch_elevated(ctx, launch);
         }
-        self.hide(ctx);
+        self.dismiss(ctx);
         self.in_background(move || launch.run());
     }
 
@@ -701,24 +952,24 @@ impl Launcher {
             Effect::Nothing => {}
             Effect::Copy(text) => {
                 self.copy(&text, "Copied");
-                self.hide(ctx);
+                self.dismiss(ctx);
             }
             Effect::CopySecret(text) => {
                 let copied = clipboard::set_secret(self.host.window(), &text);
                 self.set_notice(if copied { "Copied" } else { CLIPBOARD_BUSY });
-                self.hide(ctx);
+                self.dismiss(ctx);
             }
             Effect::CopyPicture(picture) => {
                 let copied = clipboard::set_picture(self.host.window(), &picture);
                 self.set_notice(if copied { "Copied" } else { CLIPBOARD_BUSY });
-                self.hide(ctx);
+                self.dismiss(ctx);
             }
             Effect::Open(target) => {
-                self.hide(ctx);
+                self.dismiss(ctx);
                 self.in_background(move || shell::open_file(&target).run());
             }
             Effect::Reveal(path) => {
-                self.hide(ctx);
+                self.dismiss(ctx);
                 self.in_background(move || shell::reveal(&path));
             }
             Effect::Input(text) => {
@@ -738,7 +989,7 @@ impl Launcher {
                 if admin {
                     return self.launch_elevated(ctx, launch);
                 }
-                self.hide(ctx);
+                self.dismiss(ctx);
                 self.in_background(move || launch.run());
             }
             Effect::Do(task) => match task.question() {
@@ -786,7 +1037,7 @@ impl Launcher {
         if let Some(effect) = then {
             return self.apply(ctx, effect);
         }
-        if result.is_err() || !self.visible {
+        if result.is_err() {
             return;
         }
         match task {
@@ -840,12 +1091,24 @@ impl Launcher {
             Choice::SaveAsSnippet => return self.snippet_from_clip(),
             Choice::Remove => return self.remove_selected(),
             Choice::Folder(setting) => return self.set_filter(setting),
+            Choice::Past(at) => {
+                let searches = self.shared.store.lock().searches(PAST_SEARCHES).unwrap_or_default();
+                if let Some(text) = searches.get(at) {
+                    if self.scope == Scope::Folder && self.folder.on_path {
+                        self.set_scope(Scope::All);
+                    }
+                    self.edit.set(text);
+                    self.refresh();
+                }
+                return;
+            }
+            Choice::ForgetPast => return self.perform(ctx, Action::ClearSearchHistory),
             _ => {}
         }
         match self.selected_item().cloned() {
             Some(Item::Window(window)) if choice == Choice::CloseWindow => {
                 switcher::close(window.id);
-                self.hide(ctx);
+                self.dismiss(ctx);
             }
             Some(Item::Tool { row, .. }) => {
                 if let Choice::Tool(at) = choice
@@ -876,11 +1139,11 @@ impl Launcher {
                             Some(at) if hit.kind != Kind::Folder => format!("{}\\", &file[..at]),
                             _ => file,
                         };
-                        self.hide(ctx);
+                        self.dismiss(ctx);
                         self.in_background(move || shell::powershell_in(&folder).run());
                     }
                     (Choice::OpenWith, Some(file)) => {
-                        self.hide(ctx);
+                        self.dismiss(ctx);
                         self.in_background(move || shell::open_with(&file));
                     }
                     _ => {}
@@ -893,9 +1156,11 @@ impl Launcher {
     /// Paste plain text into the window that was active before, or just copy it.
     fn deliver(&mut self, ctx: &egui::Context, text: &str, mode: Mode) {
         let copied = self.copy(text, "Copied");
-        self.hide(ctx);
-        if copied && mode == Mode::Open && self.previous_window != 0 {
-            clipboard::paste_into(self.previous_window);
+        // A window that stays open has seen others come and go.
+        let target = if self.pinned { switcher::current() } else { self.previous_window };
+        self.dismiss(ctx);
+        if copied && mode == Mode::Open && target != 0 {
+            clipboard::paste_into(target);
         }
     }
 
@@ -928,34 +1193,56 @@ impl Launcher {
                 self.refresh();
             }
             Action::EditConfig => {
-                self.hide(ctx);
+                self.dismiss(ctx);
                 self.in_background(shell::edit_config);
             }
-            Action::ReloadConfig => self.reload_config(),
+            Action::ClearSearchHistory => {
+                let cleared = self.shared.store.lock().clear_searches();
+                self.set_notice(match cleared {
+                    Ok(()) => "Search history cleared".into(),
+                    Err(e) => format!("Could not clear the history: {e}"),
+                });
+            }
+            Action::Preferences => {
+                self.show(ctx);
+                self.menu = None;
+                self.settings = Some(settings::Page::default());
+            }
+            Action::ReloadConfig => self.reload_config(ctx),
             Action::Quit => {
+                if self.visible {
+                    self.save_placement();
+                }
+                self.quitting = true;
                 self.visible = false;
                 self.host.close();
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
             system => {
-                self.hide(ctx);
+                self.dismiss(ctx);
                 self.in_background(move || shell::run(system));
             }
         }
     }
 
-    fn reload_config(&mut self) {
+    fn reload_config(&mut self, ctx: &egui::Context) {
         let config = match Config::load_or_create(&win::config_path()) {
             Ok(config) => config,
             Err(e) => {
                 return self.set_notice(format!("Not applied: {}", e.lines().next().unwrap_or_default()));
             }
         };
-        self.theme = Theme::new(&config.appearance);
+        self.apply_config(ctx, config);
+        self.set_notice("Configuration applied");
+        self.refresh();
+    }
+
+    fn apply_config(&mut self, ctx: &egui::Context, config: Config) {
         *self.shared.converters.write() = Registry::with_defaults(&config.currency);
         *self.clipboard_config.lock() = config.clipboard.clone();
         *self.toolbox.environment().notes.lock() = notes_file(&config);
         if config.hotkey != self.config.hotkey {
+            self.previous_hotkey = None;
             self.host.set_hotkey(parse_hotkey(&config));
         }
         if config.index != self.config.index {
@@ -969,9 +1256,13 @@ impl Launcher {
         if config.taskbar_button != self.config.taskbar_button {
             self.host.set_taskbar_button(config.taskbar_button);
         }
+        i18n::set_language(config.language);
+        let results_changed = config.max_results != self.config.max_results;
         self.config = config;
-        self.set_notice("Configuration applied");
-        self.refresh();
+        self.dress(ctx);
+        if results_changed {
+            self.request();
+        }
     }
 
     fn copy_selected(&mut self) {
@@ -1062,12 +1353,14 @@ impl Launcher {
                         self.confirm_key(ctx, key, repeat);
                     } else if self.menu.is_some() {
                         self.menu_key(ctx, key, repeat, modifiers);
+                    } else if self.settings.is_some() {
+                        self.settings_key(ctx, key, repeat, modifiers);
                     } else {
                         self.key(ctx, key, repeat, modifiers);
                     }
                 }
                 egui::Event::Text(text) | egui::Event::Ime(egui::ImeEvent::Commit(text))
-                    if self.confirm.is_none() && self.menu.is_none() =>
+                    if self.confirm.is_none() && self.menu.is_none() && self.settings.is_none() =>
                 {
                     self.field().insert(&text);
                     self.refresh();
@@ -1215,6 +1508,10 @@ impl Launcher {
                 self.generation += 1;
                 self.search_folder(true);
             }
+            Key::H if ctrl && !repeat => self.open_past(),
+            Key::E if ctrl && !repeat => self.toggle_preview(ctx),
+            Key::T if ctrl && !repeat => self.toggle_window_pin(),
+            Key::Comma if ctrl && !repeat => self.perform(ctx, Action::Preferences),
             Key::P if ctrl => self.toggle_pin(),
             Key::S if ctrl => self.snippet_from_clip(),
             _ if ctrl && !repeat => {
@@ -1244,6 +1541,15 @@ impl Launcher {
 
 impl eframe::App for Launcher {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.quitting && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.hide(ctx);
+        }
+        // Without a taskbar button of its own, a minimized window would be lost.
+        // `needs_focus`: it is only just being restored.
+        if self.visible && !self.needs_focus && win::is_minimized(self.window) {
+            self.hide(ctx);
+        }
         self.handle_events(ctx);
     }
 
@@ -1265,7 +1571,10 @@ impl eframe::App for Launcher {
             Some(true) => self.had_focus = true,
             Some(false) if self.had_focus => {
                 self.lost_focus = Some(Instant::now());
-                return self.hide(&ctx);
+                self.had_focus = false;
+                if !self.pinned && !self.dialog_open {
+                    return self.hide(&ctx);
+                }
             }
             _ => {}
         }

@@ -7,11 +7,11 @@ Press **Alt+Space** or click the magnifier on the taskbar, type, press **Enter**
 It needs no internet: no telemetry, no web results, no updates, no WebView2, no
 runtime to install. Only the network tools you start (`ping`, `scan`, `smb`,
 `ssh`) and network folders you search contact other computers. It is written in Rust with a native UI
-(egui), and bundles its fonts, including Arabic.
+(egui) in English or Arabic, light or dark, and bundles its fonts.
 
-![Searching for cmd finds Command Prompt, with an option to run it as administrator](docs/screenshot.png)
+![Searching for cmd finds Command Prompt and a file, with a preview of the file beside the results](docs/screenshot.png)
 
-<p dir="rtl" align="right">مشغّل برامج وبحث فوري عن الملفات في Windows، يعمل دون إنترنت ويدعم العربية: البحث بالأسماء العربية، والكتابة من اليمين إلى اليسار، وتصحيح النص المكتوب بلغة لوحة المفاتيح الخطأ.</p>
+<p dir="rtl" align="right">مشغّل برامج وبحث فوري عن الملفات في Windows، يعمل دون إنترنت، وواجهته بالعربية أو الإنجليزية. يدعم البحث بالأسماء العربية، والكتابة من اليمين إلى اليسار، وتصحيح النص المكتوب بلغة لوحة المفاتيح الخطأ.</p>
 
 **[Download the installer](https://github.com/NadimAlzoubi/apex-launch/releases/latest)**
 for Windows 10 or 11 (64-bit). It is not code-signed, so Windows may warn before
@@ -50,7 +50,25 @@ it starts: choose *More info*, then *Run anyway*.
 | `Ctrl+C` | Copy the path, result or clip |
 | `Tab` | Options of a tool result; otherwise the next category (`Shift+Tab`: previous) |
 | `Ctrl+P` / `Ctrl+S` / `Shift+Del` | Pin a clip / save it as a snippet / remove it from the list |
+| `Ctrl+H`, or the clock | Earlier searches |
+| `Ctrl+E` | Show or hide the preview |
+| `Ctrl+T`, or the pin | Keep the window open and on top until you press it again |
+| `Ctrl+,`, or the gear | Settings |
 | `Esc`, or click elsewhere | Close |
+
+Drag the title bar to move the window and its edges to resize it; it opens there
+again next time. Closing or minimizing only hides it: the text, category, results
+and selection are still there when you open it. `Ctrl+A` and typing starts over.
+A tool that was still working when the window closed starts again. To end the
+program, use *Quit* in the menu of the tray icon.
+
+### Preview
+
+When the window is wide enough, the selected file is shown beside the results:
+pictures and videos as a thumbnail, the beginning of text, code, Office and PDF
+files, and what a folder contains. Clips and snippets are shown in full. The
+mouse wheel scrolls it. Files that OneDrive keeps online only are not downloaded
+for it.
 
 ### Searching one folder
 
@@ -64,7 +82,7 @@ folder in the results.
 | --- | --- |
 | Look for | Files and folders, files only, folders only |
 | Subfolders | On, or only the folder itself |
-| Inside files | Finds text in the files: text and code in UTF-8, UTF-16 or Windows-1256, Word, Excel, PowerPoint and OpenDocument |
+| Inside files | Finds text in the files: text and code in UTF-8, UTF-16 or Windows-1256, Word, Excel, PowerPoint, OpenDocument and PDF |
 | Type | `pdf:` `doc:` `code:` `img:` `audio:` `video:` `zip:`, or `ext:xlsx,csv` |
 | Size | `size:>10mb`, `size:<100kb`, `size:1mb-5mb` |
 | Date | `date:today`, `date:week`, `date:30d`, `date:2026`, `date:>2026-06` |
@@ -107,21 +125,28 @@ shows its administrator prompt only for changes that need it.
 | `com`, `usb` | Serial ports and USB devices | `tool-devices` |
 | `?` (`hotkey`, `cheet`) | All of this inside the app | |
 
-A tool is created when you type its name and dropped when the window closes.
-Nothing runs or measures in the background.
+A tool is created when you type its name and stopped when the window closes;
+its last result stays in the list. Nothing runs or measures in the background.
 
-The taskbar button can be turned off from the menu of the tray icon, or with
-`taskbar_button = false`.
+### Settings
 
-Settings are in `%APPDATA%\apex-launch\config.toml`, created with comments on
-first start. Apply changes with `> Reload configuration`. For example:
+The settings page (`Ctrl+,`, or the menu of the tray icon) covers the language,
+theme, colors, shortcut, start with Windows, taskbar button, preview, histories
+and the indexed folders. Changes apply at once. Language and theme follow Windows
+until you choose one.
+
+Everything is kept in `%APPDATA%\apex-launch\config.toml`, which has comments and
+a few more options. The settings page leaves your comments in place. After editing
+the file yourself, apply it with `> Reload configuration`. For example:
 
 ```toml
 hotkey = "Ctrl+Space"
 startup = true
 max_results = 40
+language = "ar"
 
 [appearance]
+theme = "light"
 accent = "#7C8CFF"
 reduced_motion = "system"
 
@@ -196,11 +221,14 @@ that password managers mark as private is not recorded, but not every program
 marks its secrets. Turn the history off with `enabled = false` under
 `[clipboard]`.
 
+Searches that led to something are kept in the same place, the last 50. Passwords,
+notes and QR texts typed for the tools are not among them. `> Clear search history`
+deletes them, and `search_history = false` stops recording.
+
 ## Known limits
 
 - The window needs OpenGL 2.0 or later. Some virtual machines and remote
   sessions without a graphics driver do not have it; the app says so at start.
-- The glass look is drawn by the app. It does not blur the windows behind it.
 - Store apps and Settings pages cannot run as administrator; Windows does not
   offer it.
 - The taskbar button is a window that stays minimized, so it appears in Alt+Tab.
@@ -208,8 +236,10 @@ marks its secrets. Turn the history off with `enabled = false` under
   how to do it.
 - A scheduled `sleep` needs apex-launch to keep running. A scheduled `shutdown`
   does not: Windows itself carries it out.
-- Searching inside files does not cover PDF files, old Office formats (`.doc`,
-  `.xls`), or files that OneDrive keeps online only.
+- Searching inside files does not cover scanned pages, encrypted PDF files, old
+  Office formats (`.doc`, `.xls`), or files that OneDrive keeps online only.
+- The Arabic interface keeps the names of apps, Windows tools and typed commands
+  as they are.
 - `scan` only finds devices on your own network segment.
 - Screen readers cannot read the results yet.
 

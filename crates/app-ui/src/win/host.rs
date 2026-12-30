@@ -21,12 +21,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, LoadIconW,
     MF_CHECKED, MF_SEPARATOR, MF_STRING, PostMessageW, PostQuitMessage, RegisterClassW,
     RegisterWindowMessageW, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SW_SHOWMINNOACTIVE, SetForegroundWindow,
-    ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TrackPopupMenu, WM_APP, WM_CLIPBOARDUPDATE, WM_CLOSE,
-    WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_QUERYOPEN, WM_RBUTTONUP, WM_SYSCOMMAND,
+    ShowWindow, TPM_LAYOUTRTL, TPM_NONOTIFY, TPM_RETURNCMD, TrackPopupMenu, WM_APP, WM_CLIPBOARDUPDATE,
+    WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_QUERYOPEN, WM_RBUTTONUP, WM_SYSCOMMAND,
     WNDCLASSW, WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
 
 use super::{WindowId, shell, wide};
+use crate::i18n::{is_arabic, tr};
 
 const CLASS: &str = "ApexLaunchHost";
 const BUTTON_CLASS: &str = "ApexLaunchTaskbarButton";
@@ -54,6 +55,9 @@ pub enum Event {
     SetTaskbarButton(bool),
     Quit,
     HotkeyUnavailable,
+    /// The dialog has closed.
+    FolderPicked(Option<String>),
+    Preferences,
 }
 
 pub struct Callbacks {
@@ -125,7 +129,7 @@ impl Host {
         icon.uFlags = NIF_INFO;
         icon.dwInfoFlags = kind;
         copy_into(&mut icon.szInfoTitle, "apex-launch");
-        copy_into(&mut icon.szInfo, text);
+        copy_into(&mut icon.szInfo, &tr(text));
         // SAFETY: `icon` is fully initialised.
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &icon) };
     }
@@ -268,7 +272,7 @@ fn show_button(shown: bool) {
             DestroyWindow(existing as HWND);
             return;
         }
-        let (class, title) = (wide(BUTTON_CLASS), wide("Search (apex-launch)"));
+        let (class, title) = (wide(BUTTON_CLASS), wide(&tr("Search (apex-launch)")));
         let window = CreateWindowExW(
             WS_EX_APPWINDOW,
             class.as_ptr(),
@@ -337,10 +341,12 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
 fn show_menu(window: HWND) {
     let startup = shell::startup_enabled();
     let button = BUTTON.load(Ordering::Relaxed) != 0;
+    let layout = if is_arabic() { TPM_LAYOUTRTL } else { 0 };
     let checked = |on| if on { MF_CHECKED } else { 0 };
     let items = [
         (1, "Open apex-launch", 0),
         (0, "", MF_SEPARATOR),
+        (7, "Settings", 0),
         (2, "Rebuild index", 0),
         (3, "Edit configuration", 0),
         (4, "Start with Windows", checked(startup)),
@@ -352,15 +358,22 @@ fn show_menu(window: HWND) {
     let chosen = unsafe {
         let menu = CreatePopupMenu();
         for (id, label, flags) in items {
-            let label = wide(label);
+            let label = wide(&tr(label));
             AppendMenuW(menu, MF_STRING | flags, id, label.as_ptr());
         }
         let mut pointer = POINT::default();
         GetCursorPos(&mut pointer);
         // Without this the menu would not close on an outside click.
         SetForegroundWindow(window);
-        let chosen =
-            TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, pointer.x, pointer.y, 0, window, null());
+        let chosen = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_NONOTIFY | layout,
+            pointer.x,
+            pointer.y,
+            0,
+            window,
+            null(),
+        );
         DestroyMenu(menu);
         chosen
     };
@@ -371,6 +384,7 @@ fn show_menu(window: HWND) {
         4 => send(Event::SetStartup(!startup)),
         5 => send(Event::Quit),
         6 => send(Event::SetTaskbarButton(!button)),
+        7 => send(Event::Preferences),
         _ => {}
     }
 }

@@ -7,6 +7,7 @@ use core_engine::index::App;
 use core_engine::toolbox::Effect;
 
 use crate::folder::Setting;
+use crate::i18n::tr;
 use crate::search::{Item, Row};
 use crate::win::shell;
 
@@ -33,8 +34,12 @@ pub enum Choice {
     Folder(Setting),
     /// One of the extra choices of a tool result.
     Tool(usize),
+    /// An earlier search, counted from the newest.
+    Past(usize),
+    ForgetPast,
 }
 
+/// In the language of the interface already.
 pub struct Entry {
     pub choice: Choice,
     pub label: Cow<'static, str>,
@@ -49,11 +54,23 @@ pub struct Menu {
 }
 
 impl Menu {
+    /// What was searched for before.
+    pub fn of_past(searches: &[String]) -> Self {
+        let mut entries: Vec<Entry> = searches
+            .iter()
+            .enumerate()
+            .map(|(at, text)| Entry { choice: Choice::Past(at), label: text.clone().into(), keys: "" })
+            .collect();
+        entries.push(Entry { choice: Choice::ForgetPast, label: tr("Clear search history"), keys: "" });
+        Self { title: tr("Earlier searches").into(), entries, selected: 0 }
+    }
+
     /// `app` is the entry behind an app result. `None` when there is only one
     /// thing to do anyway.
     pub fn of(row: &Row, app: Option<&App>, recent: bool) -> Option<Self> {
         let mut entries = Vec::new();
-        let mut add = |choice, label, keys| entries.push(Entry { choice, label: Cow::Borrowed(label), keys });
+        let mut add =
+            |choice, label: &'static str, keys| entries.push(Entry { choice, label: tr(label), keys });
         match &row.item {
             Item::Hit(hit) => {
                 let is_app = hit.kind == Kind::App;
@@ -114,7 +131,7 @@ impl Menu {
                 let others = row.more.iter().enumerate().filter(|(_, more)| more.effect != row.effect);
                 entries.extend(others.map(|(at, more)| Entry {
                     choice: Choice::Tool(at),
-                    label: Cow::Owned(more.label.clone()),
+                    label: tr(&more.label).into_owned().into(),
                     keys: "",
                 }));
                 if entries.is_empty() {

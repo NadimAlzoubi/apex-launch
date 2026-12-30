@@ -15,6 +15,7 @@ const KEYS: &[(&str, &str)] = &[
     ("Shift+Enter", "Copy a clip or snippet without pasting"),
     ("Ctrl+C", "Copy the path, result or text"),
     ("Ctrl+P, Ctrl+S, Shift+Del", "Pin a clip, save it as a snippet, remove it"),
+    ("Ctrl+H, Ctrl+E, Ctrl+T, Ctrl+,", "Earlier searches, preview, keep the window on top, settings"),
     ("Esc", "Close"),
 ];
 
@@ -30,6 +31,11 @@ const PREFIXES: &[(&str, &str)] = &[
     ),
     ("~\\", "Browse folders: ~\\  D:\\  %APPDATA%\\"),
 ];
+
+/// What is typed or pressed, and what it does.
+pub fn help_texts() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    PREFIXES.iter().chain(KEYS)
+}
 
 pub fn help(ask: &Ask) -> Output {
     let ranker = Ranker::new(ask.query);

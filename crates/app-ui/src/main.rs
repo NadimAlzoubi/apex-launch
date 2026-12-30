@@ -4,8 +4,13 @@
 mod app;
 mod edit;
 mod folder;
+mod i18n;
+mod ink;
 mod menu;
+mod panes;
+mod preview;
 mod search;
+mod settings;
 mod text;
 mod theme;
 mod view;
@@ -88,17 +93,21 @@ fn exit_with(message: &str) -> ! {
 
 /// Change both the config file and the registry entry, so that they agree.
 pub fn set_startup(enabled: bool) -> Result<(), String> {
-    save_flag("startup", enabled)?;
+    change_config(|config| config.startup = enabled)?;
     win::shell::set_startup(enabled)
 }
 
-/// Change an on/off setting in the config file.
-pub fn save_flag(flag: &str, enabled: bool) -> Result<(), String> {
+/// Change settings in the config file, as it is now: it may have been edited.
+pub fn change_config(change: impl FnOnce(&mut Config)) -> Result<Config, String> {
     let path = win::config_path();
-    Config::load_or_create(&path)?;
+    let mut config = Config::load_or_create(&path)?;
     let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    std::fs::write(&path, config::with_flag(text.trim_start_matches('\u{FEFF}'), flag, enabled))
-        .map_err(|e| e.to_string())
+    change(&mut config);
+    let text = config::edited(text.trim_start_matches('\u{FEFF}'), &config)?;
+    // Written in full before it takes the place of the old one.
+    let new = path.with_extension("toml.new");
+    std::fs::write(&new, text).and_then(|()| std::fs::rename(&new, &path)).map_err(|e| e.to_string())?;
+    Ok(config)
 }
 
 fn run(show: bool) -> Result<(), String> {
@@ -107,15 +116,17 @@ fn run(show: bool) -> Result<(), String> {
         // Keep working on defaults, and say what is wrong with the file.
         Err(e) => (Config::default(), Some(format!("config.toml was ignored: {e}"))),
     };
+    i18n::set_language(config.language);
     let viewport = egui::ViewportBuilder::default()
         .with_title("apex-launch")
         .with_inner_size(theme::WINDOW)
+        .with_min_inner_size(theme::MIN_WINDOW)
+        // Not egui's own icon; `win::set_icon` sets ours.
+        .with_icon(egui::IconData::default())
         // eframe shows the window for its first frame; keep that off-screen.
         .with_position([-32000.0, -32000.0])
         .with_active(false)
-        .with_decorations(false)
         .with_transparent(true)
-        .with_resizable(false)
         .with_taskbar(false)
         .with_always_on_top()
         .with_drag_and_drop(false);

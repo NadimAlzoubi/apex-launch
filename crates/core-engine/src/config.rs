@@ -17,6 +17,9 @@ pub struct Config {
     pub startup: bool,
     pub max_results: usize,
     pub taskbar_button: bool,
+    pub language: Language,
+    pub preview: bool,
+    pub search_history: bool,
     pub appearance: Appearance,
     pub index: IndexConfig,
     pub clipboard: ClipboardConfig,
@@ -27,9 +30,27 @@ pub struct Config {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Appearance {
+    pub theme: ThemeChoice,
     pub accent: String,
     pub reduced_motion: ReducedMotion,
     pub opacity: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    /// As Windows itself.
+    System,
+    En,
+    Ar,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeChoice {
+    System,
+    Dark,
+    Light,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +92,9 @@ impl Default for Config {
             startup: false,
             max_results: 40,
             taskbar_button: true,
+            language: Language::System,
+            preview: true,
+            search_history: true,
             appearance: Appearance::default(),
             index: IndexConfig::default(),
             clipboard: ClipboardConfig::default(),
@@ -82,7 +106,12 @@ impl Default for Config {
 
 impl Default for Appearance {
     fn default() -> Self {
-        Self { accent: "#7C8CFF".into(), reduced_motion: ReducedMotion::System, opacity: 0.96 }
+        Self {
+            theme: ThemeChoice::System,
+            accent: "#7C8CFF".into(),
+            reduced_motion: ReducedMotion::System,
+            opacity: 0.96,
+        }
     }
 }
 
@@ -150,24 +179,78 @@ impl Config {
     }
 }
 
-/// Change a top-level on/off setting while keeping comments and layout.
-pub fn with_flag(text: &str, flag: &str, enabled: bool) -> String {
-    let line = format!("{flag} = {enabled}");
-    let mut replaced = false;
-    let mut in_root = true;
-    let mut lines: Vec<String> = Vec::new();
-    for original in text.lines() {
-        in_root &= !original.trim_start().starts_with('[');
-        let is_flag = original.split_once('=').is_some_and(|(key, _)| key.trim() == flag);
-        if in_root && is_flag && !replaced {
-            lines.push(line.clone());
-            replaced = true;
-        } else {
-            lines.push(original.to_owned());
+/// The text of the file with the settings of `new`, keeping comments and layout
+/// and whatever did not change. Fails rather than damage an unusual file.
+pub fn edited(text: &str, new: &Config) -> Result<String, String> {
+    let old = Config::parse(text)?;
+    let (old, wanted) = (
+        toml::Table::try_from(&old).map_err(|e| e.to_string())?,
+        toml::Table::try_from(new).map_err(|e| e.to_string())?,
+    );
+    let mut text = text.to_owned();
+    for (key, value) in &wanted {
+        match (value, old.get(key)) {
+            (toml::Value::Table(section), Some(toml::Value::Table(before))) => {
+                for (name, value) in section.iter().filter(|(name, value)| before.get(*name) != Some(*value))
+                {
+                    text = with_value(&text, key, name, &written(value));
+                }
+            }
+            (value, before) if before != Some(value) => {
+                text = with_value(&text, "", key, &written(value));
+            }
+            _ => {}
         }
     }
-    if !replaced {
-        lines.insert(0, line);
+    match Config::parse(&text) {
+        Ok(result) if result == *new => Ok(text),
+        _ => Err("config.toml has an unusual layout; please edit it by hand".into()),
+    }
+}
+
+/// 0.8 rather than 0.800000011920929, which is what `f32` becomes as `f64`.
+fn written(value: &toml::Value) -> String {
+    match value {
+        toml::Value::Float(f) if f64::from(*f as f32) == *f => format!("{:?}", *f as f32),
+        value => value.to_string(),
+    }
+}
+
+/// Set one value. `section` is empty for the settings at the top.
+fn with_value(text: &str, section: &str, name: &str, value: &str) -> String {
+    let line = format!("{name} = {value}");
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    // Where the section begins, and whether the value is in place.
+    let (mut head, mut done) = (section.is_empty().then_some(0), false);
+    let mut originals = text.lines();
+    while let Some(original) = originals.next() {
+        let trimmed = original.trim();
+        if trimmed.starts_with('[') {
+            current = trimmed.split(']').next().unwrap_or_default().trim_matches(['[', ' ']).to_owned();
+            if current == section {
+                head = Some(lines.len() + 1);
+            }
+        }
+        let is_it = original.split_once('=').is_some_and(|(key, _)| key.trim() == name);
+        if done || current != section || !is_it {
+            lines.push(original.to_owned());
+            continue;
+        }
+        // A list may go on over several lines.
+        let mut whole = original.to_owned();
+        while toml::from_str::<toml::Table>(&whole).is_err() {
+            let Some(next) = originals.next() else { break };
+            whole = format!("{whole}\n{next}");
+        }
+        lines.push(line.clone());
+        done = true;
+    }
+    if !done {
+        match head {
+            Some(at) => lines.insert(at, line),
+            None => lines.extend([String::new(), format!("[{section}]"), line]),
+        }
     }
     lines.join("\n") + "\n"
 }
@@ -272,16 +355,39 @@ mod tests {
 
     #[test]
     fn startup_edit_preserves_the_rest() {
-        let edited = with_flag(DEFAULT_TOML, "startup", true);
-        assert!(Config::parse(&edited).unwrap().startup);
-        assert_eq!(edited.lines().count(), DEFAULT_TOML.lines().count());
-        assert_eq!(with_flag("[index]\n", "startup", true), "startup = true\n[index]\n");
+        let new = Config { startup: true, ..Config::default() };
+        let text = edited(DEFAULT_TOML, &new).unwrap();
+        assert_eq!(Config::parse(&text), Ok(new.clone()));
+        assert_eq!(text.lines().count(), DEFAULT_TOML.lines().count());
+        assert_eq!(edited("[index]\n", &new).unwrap(), "startup = true\n[index]\n");
     }
 
-    /// installer/apex-launch.iss replaces these two lines in a new file.
+    #[test]
+    fn every_setting_can_be_edited() {
+        let mut new = Config { hotkey: "Ctrl+K".into(), max_results: 60, ..Config::default() };
+        (new.language, new.preview, new.search_history) = (Language::Ar, false, false);
+        new.appearance.theme = ThemeChoice::Light;
+        new.appearance.opacity = 0.8;
+        new.appearance.accent = "#112233".into();
+        new.clipboard.enabled = false;
+        new.index.include_hidden = true;
+        new.index.roots = vec![r"D:\My [work]".into(), r"C:\it's".into()];
+        let text = edited(DEFAULT_TOML, &new).unwrap();
+        assert_eq!(Config::parse(&text), Ok(new.clone()));
+        assert!(text.contains("# Global shortcut.") && text.contains("\nopacity = 0.8\n"));
+        // A list over several lines, a missing section, and no change at all.
+        let old = "startup = false # mine\n[index]\nroots = [\n  'C:\\a', # first\n  'C:\\b',\n]\ninclude_hidden = false\n";
+        let text = edited(old, &new).unwrap();
+        assert_eq!(Config::parse(&text), Ok(new));
+        assert!(text.contains("startup = false # mine") && !text.contains("first"));
+        assert_eq!(edited(old, &Config::parse(old).unwrap()).unwrap(), old);
+    }
+
+    /// installer/apex-launch.iss replaces these lines in a new file.
     #[test]
     fn the_installer_finds_its_lines() {
         assert_eq!(DEFAULT_TOML.matches("hotkey = \"Alt+Space\"").count(), 1);
+        assert_eq!(DEFAULT_TOML.matches("\nlanguage = \"system\"\n").count(), 1);
         assert_eq!(DEFAULT_TOML.matches("\nenabled = true").count(), 1);
         let edited = DEFAULT_TOML.replace("\nenabled = true", "\nenabled = false");
         assert!(!Config::parse(&edited).unwrap().clipboard.enabled);

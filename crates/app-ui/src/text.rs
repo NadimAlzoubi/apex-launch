@@ -220,6 +220,32 @@ impl TextEngine {
         }
     }
 
+    /// The width that `draw` would return.
+    pub fn width(&mut self, painter: &Painter, text: &str, style: Style, max_width: f32) -> f32 {
+        if text.is_empty() || max_width < 8.0 {
+            0.0
+        } else if text.chars().any(is_rtl_char) {
+            self.line(painter, text, style, max_width, None).width
+        } else {
+            painter.layout_job(layout_job(text, style, max_width, None)).size().x
+        }
+    }
+
+    /// Cut a text into lines of this width, each of which `draw` can show.
+    pub fn wrap(&mut self, text: &str, style: Style, scale: f32, width: f32, most: usize) -> Vec<String> {
+        let mut buffer = self.shape(text, style, scale, f32::INFINITY, None);
+        buffer.set_wrap(Wrap::WordOrGlyph);
+        // A little less, so that rounding never shortens a line.
+        buffer.set_size(Some((width - 2.0).max(20.0) * scale), None);
+        buffer.shape_until_scroll(&mut self.fonts, false);
+        let runs = buffer.layout_runs().take(most).map(|run| {
+            let start = run.glyphs.iter().map(|g| g.start).min().unwrap_or(0);
+            let end = run.glyphs.iter().map(|g| g.end).max().unwrap_or(0);
+            run.text.get(start..end).unwrap_or_default().trim_end().to_owned()
+        });
+        runs.collect()
+    }
+
     /// Draw one line, shortened with "…" to `max_width`. Returns its width.
     /// `at` is the middle of the left edge.
     pub fn draw(
@@ -273,7 +299,8 @@ impl TextEngine {
                 self.system_fonts_loaded = true;
                 buffer = self.shape(text, style, scale, max_width, highlight);
             }
-            let line = self.rasterize(painter, &mut buffer, style, scale);
+            let added = if needs_mark(text) { RTL_MARK.len() } else { 0 };
+            let line = self.rasterize(painter, &mut buffer, style, scale, added);
             self.cache.insert(key, line);
             // The key was moved; build the same lookup again below.
             return self.line(painter, text, style, max_width, highlight);
@@ -305,9 +332,12 @@ impl TextEngine {
             buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)));
             buffer.set_size(Some(max_width * scale), None);
         }
+        let mut spans: Vec<(&str, Attrs<'_>)> = Vec::new();
+        if needs_mark(text) {
+            spans.push((RTL_MARK, base.clone()));
+        }
         // One span per run of equally colored characters. Colors do not affect
         // shaping, so letters still join across the boundaries.
-        let mut spans: Vec<(&str, Attrs<'_>)> = Vec::new();
         let mut start = 0;
         let mut marked = false;
         for (index, (at, _)) in (0u32..).zip(text.char_indices()) {
@@ -323,7 +353,15 @@ impl TextEngine {
         buffer
     }
 
-    fn rasterize(&mut self, painter: &Painter, buffer: &mut Buffer, style: Style, scale: f32) -> Line {
+    /// `added`: bytes at the beginning that are not part of the text.
+    fn rasterize(
+        &mut self,
+        painter: &Painter,
+        buffer: &mut Buffer,
+        style: Style,
+        scale: f32,
+        added: usize,
+    ) -> Line {
         let height = buffer.metrics().line_height as i32;
         let mut line = Line {
             texture: None,
@@ -339,8 +377,9 @@ impl TextEngine {
             line.glyphs = run
                 .glyphs
                 .iter()
+                .filter(|g| g.start >= added)
                 .map(|g| Glyph {
-                    bytes: g.start..g.end,
+                    bytes: g.start - added..g.end - added,
                     x: g.x / scale,
                     width: g.w / scale,
                     rtl: g.level.is_rtl(),
@@ -375,6 +414,15 @@ impl TextEngine {
         ));
         line
     }
+}
+
+const RTL_MARK: &str = "\u{200F}";
+
+/// cosmic-text drops a number at the very beginning of a right-to-left line,
+/// unless a mark comes before it.
+fn needs_mark(text: &str) -> bool {
+    let first = text.chars().next().is_some_and(|c| !c.is_alphabetic() && !is_rtl_char(c) && c != '\u{200E}');
+    first && text.chars().find(|c| c.is_alphabetic() || *c == '\u{200E}').is_some_and(is_rtl_char)
 }
 
 fn span_attrs<'a>(
@@ -471,6 +519,30 @@ mod tests {
         let rtl = line(vec![glyph(2..4, 0.0, true), glyph(0..2, 10.0, true)], true);
         assert_eq!([rtl.caret(0), rtl.caret(2), rtl.caret(4)], [20.0, 10.0, 0.0]);
         assert_eq!([rtl.hit(99.0), rtl.hit(12.0), rtl.hit(-5.0)], [0, 2, 4]);
+    }
+
+    #[test]
+    fn a_number_at_the_beginning_is_shown() {
+        let mut engine = TextEngine::new();
+        for text in ["7 مل", "2026-12 تقرير", "(1) سطر"] {
+            let (rtl, glyphs) = glyphs(&mut engine, text);
+            let shown = glyphs.iter().filter(|g| g.0.start >= RTL_MARK.len());
+            assert!(rtl && needs_mark(text), "{text}");
+            assert_eq!(shown.count(), text.chars().count(), "{text}: {glyphs:?}");
+        }
+        for text in ["مل 7", "7 a مل", "\u{200E}7 مل", "7"] {
+            assert!(!needs_mark(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn long_text_is_cut_into_lines() {
+        let mut engine = TextEngine::new();
+        let style = Style::new(13.0, Color32::WHITE);
+        let lines = engine.wrap("one two three four five six\n\nسطر عربي", style, 1.0, 70.0, 50);
+        assert!(lines.len() >= 5, "{lines:?}");
+        assert_eq!((lines[0].starts_with("one"), &*lines[lines.len() - 1]), (true, "سطر عربي"));
+        assert_eq!(engine.wrap("a\nb\nc", style, 1.0, 90.0, 2), ["a", "b"]);
     }
 
     #[test]

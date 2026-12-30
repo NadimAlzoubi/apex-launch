@@ -8,9 +8,9 @@ use rusqlite::{Connection, OptionalExtension, Result, params};
 
 use crate::rank::fold;
 
-const SCHEMA_VERSION: i64 = 1;
-
-const SCHEMA: &str = "
+/// One step per version; a database gets the ones it does not have yet.
+const SCHEMA: [&str; 2] = [
+    "
 CREATE TABLE clips (
     id        INTEGER PRIMARY KEY,
     text      TEXT    NOT NULL,
@@ -30,7 +30,16 @@ CREATE TABLE usage (
     count     INTEGER NOT NULL,
     last_used INTEGER NOT NULL
 ) WITHOUT ROWID;
-";
+",
+    "
+CREATE TABLE searches (
+    text      TEXT    PRIMARY KEY COLLATE NOCASE,
+    last_used INTEGER NOT NULL
+) WITHOUT ROWID;
+",
+];
+/// Searches that are remembered.
+const MOST_SEARCHES: i64 = 50;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Clip {
@@ -103,10 +112,10 @@ impl Store {
         db.pragma_update(None, "secure_delete", "ON")?;
         db.busy_timeout(std::time::Duration::from_secs(2))?;
         let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version < SCHEMA_VERSION {
+        for (step, sql) in (1i64..).zip(SCHEMA).filter(|(step, _)| *step > version) {
             let tx = db.transaction()?;
-            tx.execute_batch(SCHEMA)?;
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", step)?;
             tx.commit()?;
         }
         Ok(Self { db })
@@ -207,6 +216,34 @@ impl Store {
         Ok(found)
     }
 
+    /// Remember a search that led to something.
+    pub fn record_search(&self, text: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO searches (text, last_used) VALUES (?1, ?2)
+             ON CONFLICT(text) DO UPDATE SET text = excluded.text, last_used = excluded.last_used",
+            params![text, now_ms()],
+        )?;
+        self.db.execute(
+            "DELETE FROM searches WHERE text NOT IN
+             (SELECT text FROM searches ORDER BY last_used DESC LIMIT ?1)",
+            [MOST_SEARCHES],
+        )?;
+        Ok(())
+    }
+
+    /// Newest first.
+    pub fn searches(&self, limit: usize) -> Result<Vec<String>> {
+        self.db
+            .prepare_cached("SELECT text FROM searches ORDER BY last_used DESC LIMIT ?1")?
+            .query_map([limit as i64], |r| r.get(0))?
+            .collect()
+    }
+
+    pub fn clear_searches(&self) -> Result<()> {
+        self.db.execute("DELETE FROM searches", [])?;
+        self.db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+    }
+
     pub fn record_use(&self, target: &str) -> Result<()> {
         self.db.execute(
             "INSERT INTO usage (target, count, last_used) VALUES (?1, 1, ?2)
@@ -265,7 +302,7 @@ mod tests {
         let store = Store::open(&path).unwrap();
         assert_eq!(texts(&store, ""), ["kept"]);
         let version: i64 = store.db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(version, SCHEMA.len() as i64);
     }
 
     #[test]
@@ -333,5 +370,32 @@ mod tests {
         assert_eq!((boosts["a"], boosts["b"]), (33, 60));
         store.forget_use("a").unwrap();
         assert_eq!(store.recent(5).unwrap(), ["b"]);
+    }
+
+    #[test]
+    fn searches_are_remembered_once_and_can_be_cleared() {
+        let store = Store::in_memory().unwrap();
+        for text in ["one", "ملف", "ONE"] {
+            store.record_search(text).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+        assert_eq!(store.searches(9).unwrap(), ["ONE", "ملف"]);
+        for n in 0..60 {
+            store.record_search(&format!("n{n}")).unwrap();
+        }
+        assert_eq!(store.searches(99).unwrap().len(), 50);
+        store.clear_searches().unwrap();
+        assert!(store.searches(9).unwrap().is_empty());
+    }
+
+    #[test]
+    fn older_databases_are_upgraded() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA[0]).unwrap();
+        db.pragma_update(None, "user_version", 1).unwrap();
+        db.execute("INSERT INTO snippets (name, body) VALUES ('a', 'b')", []).unwrap();
+        let store = Store::init(db).unwrap();
+        store.record_search("x").unwrap();
+        assert_eq!((store.snippets("", 9).unwrap().len(), store.searches(9).unwrap().len()), (1, 1));
     }
 }
