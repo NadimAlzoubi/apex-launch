@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Build dist\apex-launch-<version>-setup.exe from dist\apex-launch.exe.
+  Build dist\rustydash-<version>-setup.exe from dist\rustydash.exe.
 .DESCRIPTION
   Works offline. Needs Inno Setup 6.5 or later (https://jrsoftware.org).
   Sign the program first and the installer afterwards:
@@ -12,7 +12,7 @@
 .PARAMETER Compiler
   Path of ISCC.exe, when it is not found automatically.
 .PARAMETER Define
-  More preprocessor values, for testing: 'AppName=apex-test'.
+  More preprocessor values, for testing: 'AppName=rustydash-test'.
 #>
 [CmdletBinding()]
 param([string]$Compiler, [string[]]$Define = @(), [string]$OutputFolder)
@@ -40,7 +40,7 @@ if (-not (Test-Path -LiteralPath $ExePath)) { throw "$ExePath is missing. Run sc
 $iscc = Find-InnoSetup $Compiler
 $version = (Get-Item -LiteralPath $ExePath).VersionInfo.ProductVersion
 if ((Get-AuthenticodeSignature -LiteralPath $ExePath).Status -eq 'NotSigned') {
-    Write-Warning 'dist\apex-launch.exe is not signed, so the installed program will not be either.'
+    Write-Warning 'dist\rustydash.exe is not signed, so the installed program will not be either.'
 }
 
 $licenses = Join-Path $Root 'target\licenses'
@@ -48,8 +48,8 @@ $licenses = Join-Path $Root 'target\licenses'
 
 $arguments = @('/Qp', "/DAppVersion=$version", "/DLicenses=$licenses") + ($Define | ForEach-Object { "/D$_" })
 if ($OutputFolder) { $arguments += "/O$OutputFolder" }
-Invoke-Native $iscc ($arguments + (Join-Path $Root 'installer\apex-launch.iss'))
+Invoke-Native $iscc ($arguments + (Join-Path $Root 'installer\rustydash.iss'))
 if (-not $OutputFolder) {
     Write-Checksums
-    Write-Host "Built dist\apex-launch-$version-setup.exe"
+    Write-Host "Built dist\rustydash-$version-setup.exe"
 }

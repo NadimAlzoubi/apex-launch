@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Collect the license texts of everything inside apex-launch.exe.
+  Collect the license texts of everything inside rustydash.exe.
 .DESCRIPTION
   Works offline, from the vendored crates or the Cargo cache. Every package
   that contains the program has to include these files.
@@ -72,7 +72,7 @@ foreach ($line in $tree | Sort-Object -Unique) {
 $mit = ([IO.File]::ReadAllText((Join-Path $Root 'LICENSE')).Replace("`r`n", "`n") -split "`n`n", 3)[2]
 $rule = '=' * 78
 $out = @(
-    'apex-launch contains the following open-source libraries, unmodified.'
+    'RustyDash contains the following open-source libraries, unmodified.'
     'Source code of each: https://crates.io/crates/NAME/VERSION'
     'The Rust standard library is covered by RUST-STANDARD-LIBRARY.html. SQLite, bundled by'
     'libsqlite3-sys, is in the public domain. Network vendor names come from the public'

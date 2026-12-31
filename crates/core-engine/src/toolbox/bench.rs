@@ -29,7 +29,7 @@ fn measure(
     size: u64,
     step: &dyn Fn(&'static str) -> bool,
 ) -> std::io::Result<Option<(f64, f64)>> {
-    let path = folder.join(format!("apex-launch-speed-test-{}.tmp", std::process::id()));
+    let path = folder.join(format!("rustydash-speed-test-{}.tmp", std::process::id()));
     let mut file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)

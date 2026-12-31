@@ -1,9 +1,9 @@
 <#
 .SYNOPSIS
-  Install or remove apex-launch for the current user, and optionally hide the
+  Install or remove RustyDash for the current user, and optionally hide the
   built-in Windows search. Everything it changes is restored by -Uninstall.
 .PARAMETER Install
-  Copy the program to %LOCALAPPDATA%\Programs\apex-launch, add a Start menu
+  Copy the program to %LOCALAPPDATA%\Programs\RustyDash, add a Start menu
   shortcut, and start it with Windows.
 .PARAMETER Uninstall
   Remove all of that and restore the original Windows settings.
@@ -42,10 +42,10 @@ param(
 
 . (Join-Path $PSScriptRoot 'common.ps1')
 
-$programFolder = Join-Path $env:LOCALAPPDATA 'Programs\apex-launch'
-$program = Join-Path $programFolder 'apex-launch.exe'
-$shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'apex-launch.lnk'
-$dataFolders = @((Join-Path $env:APPDATA 'apex-launch'), (Join-Path $env:LOCALAPPDATA 'apex-launch'))
+$programFolder = Join-Path $env:LOCALAPPDATA 'Programs\RustyDash'
+$program = Join-Path $programFolder 'rustydash.exe'
+$shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'RustyDash.lnk'
+$dataFolders = @((Join-Path $env:APPDATA 'RustyDash'), (Join-Path $env:LOCALAPPDATA 'RustyDash'))
 # Original settings, so that uninstalling restores rather than guesses.
 $backupFile = Join-Path $programFolder 'original-settings.json'
 
@@ -87,11 +87,32 @@ function Wait-Unlocked {
             return
         } catch { Start-Sleep -Milliseconds 200 }
     }
-    throw "$program is still in use. Quit apex-launch from its tray icon and try again."
+    throw "$program is still in use. Quit RustyDash from its tray icon and try again."
+}
+
+function Move-OldProgram {
+    # Up to version 0.8.0 the program had another name. Its settings and data
+    # are taken over by the program itself.
+    $oldFolder = Join-Path $env:LOCALAPPDATA 'Programs\apex-launch'
+    $old = Join-Path $oldFolder 'apex-launch.exe'
+    if (-not (Test-Path -LiteralPath $old) -or (Test-Path -LiteralPath $programFolder)) { return }
+    if (Test-Path -LiteralPath (Join-Path $oldFolder 'unins000.exe')) {
+        throw 'apex-launch was installed with its installer. Use the installer of RustyDash, which replaces it.'
+    }
+    if (-not $PSCmdlet.ShouldProcess($oldFolder, 'Replace')) { return }
+    Start-Process -FilePath $old -ArgumentList '--quit' -Wait
+    for ($attempt = 0; (Test-Path -LiteralPath $old) -and $attempt -lt 75; $attempt++) {
+        Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 200
+    }
+    # Holds original-settings.json, which uninstalling needs.
+    Move-Item -LiteralPath $oldFolder -Destination $programFolder
+    $oldLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'apex-launch.lnk'
+    if (Test-Path -LiteralPath $oldLink) { Remove-Item -LiteralPath $oldLink }
 }
 
 function Stop-Program {
-    if ((Test-Path -LiteralPath $program) -and $PSCmdlet.ShouldProcess('apex-launch', 'Stop')) {
+    if ((Test-Path -LiteralPath $program) -and $PSCmdlet.ShouldProcess('RustyDash', 'Stop')) {
         Start-Process -FilePath $program -ArgumentList '--quit' -Wait
         Wait-Unlocked
     }
@@ -104,6 +125,7 @@ if ($Install) {
         throw '-DisableSearchUI and -DisableIndexingService change the whole computer. Run PowerShell as administrator.'
     }
 
+    Move-OldProgram
     Stop-Program
     if ($PSCmdlet.ShouldProcess($program, 'Install')) {
         New-Item -ItemType Directory -Force -Path $programFolder | Out-Null
@@ -137,7 +159,7 @@ if ($Install) {
     if ($HideSearchBox -or $DisableWinS -or $DisableSearchUI) {
         Write-Host 'Sign out and in again (or restart Explorer) for all Windows search changes to appear.'
     }
-    if (-not $WhatIfPreference) { Write-Host 'Installed. Press Alt+Space to open apex-launch.' }
+    if (-not $WhatIfPreference) { Write-Host 'Installed. Press Alt+Space to open RustyDash.' }
     return
 }
 
@@ -170,6 +192,6 @@ foreach ($path in @($shortcut, $programFolder) + $(if ($RemoveData) { $dataFolde
     }
 }
 if (-not $WhatIfPreference) {
-    Write-Host 'apex-launch was removed. Sign out and in again for all Windows search settings to return.'
+    Write-Host 'RustyDash was removed. Sign out and in again for all Windows search settings to return.'
     if (-not $RemoveData) { Write-Host "Your data was kept in: $($dataFolders -join ', ')" }
 }

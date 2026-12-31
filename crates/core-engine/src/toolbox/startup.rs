@@ -267,7 +267,7 @@ mod tests {
         // A name of its own under the current user; removed afterwards.
         let entry = Entry {
             place: Place::UserRun,
-            name: format!("apex-test-{}", std::process::id()),
+            name: format!("rustydash-test-{}", std::process::id()),
             command: "x".into(),
         };
         assert!(entry.is_enabled());

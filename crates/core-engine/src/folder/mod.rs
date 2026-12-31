@@ -676,7 +676,7 @@ mod tests {
     #[test]
     fn problems_are_explained() {
         let mut asked = Asked::new();
-        let missing = std::env::temp_dir().join("apex no such folder");
+        let missing = std::env::temp_dir().join("rustydash no such folder");
         let reply = asked.last(query(&missing, "x"), false);
         assert!(reply.status.problem.is_some() && reply.hits.is_empty());
         // And tried again, not remembered.

@@ -28,6 +28,9 @@ pub struct Shared {
     pub changed: Arc<AtomicBool>,
     /// Whether the window is open, so that nothing is drawn for a hidden one.
     pub on_screen: Arc<AtomicBool>,
+    /// Phones may search, too.
+    #[cfg(feature = "tool-phone")]
+    pub phone_search: AtomicBool,
 }
 
 /// What Tab cycles through.
@@ -586,7 +589,7 @@ mod tests {
 
     #[test]
     fn end_to_end_sections() {
-        let dir = std::env::temp_dir().join(format!("apex-search-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rustydash-search-test-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("files/reports")).unwrap();
         std::fs::write(dir.join("files/report.pdf"), "").unwrap();
         let config = core_engine::config::IndexConfig {
@@ -600,6 +603,8 @@ mod tests {
             converters: RwLock::default(),
             changed: Arc::default(),
             on_screen: Arc::default(),
+            #[cfg(feature = "tool-phone")]
+            phone_search: AtomicBool::new(false),
         };
         while shared.indexer.index().read().len() < 2 {
             std::thread::sleep(std::time::Duration::from_millis(5));

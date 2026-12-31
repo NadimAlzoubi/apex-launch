@@ -11,7 +11,7 @@ param([string]$CertificatePath, [switch]$Remove)
 
 . (Join-Path $PSScriptRoot 'common.ps1')
 
-if (-not $CertificatePath) { $CertificatePath = Join-Path $Root 'certs\apex-launch-internal.cer' }
+if (-not $CertificatePath) { $CertificatePath = Join-Path $Root 'certs\rustydash-internal.cer' }
 $certificate = New-Object Security.Cryptography.X509Certificates.X509Certificate2 (
     (Resolve-Path -LiteralPath $CertificatePath).Path)
 if ($certificate.HasPrivateKey) { throw 'This file contains a private key. Deploy only the public .cer.' }

@@ -1,4 +1,4 @@
-# apex-launch configuration.
+# RustyDash configuration.
 # Apply changes with "> Reload configuration" or by restarting the app.
 
 # Global shortcut. Modifiers: Alt, Ctrl, Shift, Win.
@@ -25,6 +25,9 @@ speed_bar = true
 # Connections for one download: "auto" adds more as long as that makes it
 # faster; "6", "16" and "32" are fixed.
 download_connections = "auto"
+
+# Let a connected phone find, play and copy the indexed files of this PC.
+phone_search = false
 
 # Remember searches that led to something, for Ctrl+H.
 search_history = true
@@ -62,7 +65,7 @@ include_hidden = false
 use_usn_journal = true
 
 [clipboard]
-# History is stored unencrypted in %LOCALAPPDATA%\apex-launch\apex.db.
+# History is stored unencrypted in %LOCALAPPDATA%\RustyDash\rustydash.db.
 # Clips that password managers mark as private are never recorded.
 enabled = true
 max_items = 500

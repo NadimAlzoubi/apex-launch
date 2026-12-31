@@ -1,6 +1,6 @@
 # Replacing Windows Search
 
-apex-launch works next to Windows, not inside it. It does not inject code into
+RustyDash works next to Windows, not inside it. It does not inject code into
 Explorer or patch system files, so Windows updates do not break it. The setup
 script turns off the visible parts of the built-in search with documented
 settings and can restore them.
@@ -21,7 +21,7 @@ If scripts are blocked, start them with
 
 | Option | Changes | Administrator |
 | --- | --- | --- |
-| `-Install` | Copies the program to `%LOCALAPPDATA%\Programs\apex-launch`, adds a Start menu shortcut, starts it with Windows | No |
+| `-Install` | Copies the program to `%LOCALAPPDATA%\Programs\RustyDash`, adds a Start menu shortcut, starts it with Windows | No |
 | `-NoStartup` | Leaves out the start with Windows | No |
 | `-HideSearchBox` | Hides the taskbar search box: `HKCU\...\CurrentVersion\Search`, `SearchboxTaskbarMode` = 0 | No |
 | `-DisableWinS` | Frees Win+S: adds `S` to `HKCU\...\Explorer\Advanced`, `DisabledHotkeys` | No |
@@ -31,7 +31,7 @@ If scripts are blocked, start them with
 Sign out and in again for the search changes to appear.
 
 Think twice about `-DisableIndexingService`: search inside Explorer becomes
-slow and Outlook search may stop working. apex-launch does not need it off.
+slow and Outlook search may stop working. RustyDash does not need it off.
 
 When you elevate with a *different* administrator account, the per-user
 options apply to that account. Run the per-user options as yourself and the
@@ -41,13 +41,13 @@ other two separately.
 
 - Windows 11: Settings > Personalization > Taskbar > Search > Hide.
 - Windows 10: right-click the taskbar > Search > Hidden.
-- Start with Windows: right-click the apex-launch tray icon.
+- Start with Windows: right-click the RustyDash tray icon.
 
 ### Many computers
 
-Copy `apex-launch.exe` with your deployment tool, then set the same registry
+Copy `rustydash.exe` with your deployment tool, then set the same registry
 values with Group Policy Preferences or MDM. Start it at sign-in with
-`apex-launch.exe --hidden`.
+`rustydash.exe --hidden`.
 
 ## What stays
 
@@ -57,10 +57,10 @@ turns it off where the policy is supported.
 
 ## The taskbar button
 
-apex-launch shows a golden peak on the taskbar, a natural replacement for the
+RustyDash shows a golden peak on the taskbar, a natural replacement for the
 hidden search box. Click it to open the launcher, and again to close it. To
 keep its place, right-click it and choose "Pin to taskbar". "Close window"
-there quits apex-launch. To remove the button, right-click the tray icon and
+there quits RustyDash. To remove the button, right-click the tray icon and
 clear "Search button on the taskbar".
 
 ## The hotkey

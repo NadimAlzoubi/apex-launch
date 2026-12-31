@@ -49,7 +49,7 @@ use the network or change a version.
 The script also checks that slim builds compile. `-Features` chooses the optional
 tools (see the README).
 
-`dist\` then holds `apex-launch.exe`, `BUILD-INFO.txt` and `SHA256SUMS.txt`.
+`dist\` then holds `rustydash.exe`, `BUILD-INFO.txt` and `SHA256SUMS.txt`.
 The `.exe` needs nothing else on the target PC, including the Visual C++
 runtime. Icon, version details and manifest are embedded by
 `crates\app-ui\build.rs` without `rc.exe`.

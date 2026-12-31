@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     fn files_and_folders_are_described() {
-        let dir = std::env::temp_dir().join(format!("apex-preview-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rustydash-preview-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("zeta")).unwrap();
         std::fs::write(dir.join("a.txt"), "سطر أول\nsecond").unwrap();
         std::fs::write(dir.join("b.exe"), [0, 1, 2]).unwrap();

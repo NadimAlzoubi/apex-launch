@@ -1,29 +1,43 @@
-//! Exchange files with a phone over the local network, without an app or the
-//! internet: this PC serves one web page, and its address is shown as a QR code.
+//! Exchange things with a phone over the local network, without an app or the
+//! internet: this PC serves one web page.
 //!
-//! The address contains a random secret, and nothing is served without it. The
-//! server exists only while [`Phone`] does. The connection is not encrypted.
+//! There are two ways in, and each needs a secret that is part of the address:
+//!
+//! * a code to scan, which is good only while the page with it is open;
+//! * the icon on a phone that the user trusts, in the networks chosen for that.
+//!
+//! The connection is not encrypted.
 
 pub(crate) mod http;
+mod network;
 mod serve;
+mod trust;
 
+use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use crossbeam_channel::{RecvTimeoutError, Sender, bounded};
 use parking_lot::Mutex;
 
 use crate::os;
 use crate::toolbox::network::adapters;
 use crate::toolbox::qr;
 use crate::toolbox::{Done, Failure, Picture};
+pub use network::Network;
+pub use trust::{Device, Trust};
 
 /// Nobody leaves a door open for the whole day by accident.
 const OPEN_FOR: Duration = Duration::from_secs(15 * 60);
 /// The page asks for news every two seconds while it is open.
 const GONE_AFTER: Duration = Duration::from_secs(8);
+/// Windows says when a network changes; this is for what it leaves out.
+const LOOK_EVERY: Duration = Duration::from_secs(120);
+/// Search results that a phone can still ask for.
+const MOST_FOUND: usize = 1000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Received {
@@ -31,41 +45,188 @@ pub enum Received {
     Text(String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Progress {
+    Active,
+    Paused,
+    Finished,
+    Failed(String),
+}
+
+/// A download on this PC, as the phone shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Loading {
+    pub id: u64,
+    pub name: String,
+    pub progress: Progress,
+    pub done: u64,
+    pub size: Option<u64>,
+    /// Bytes per second.
+    pub speed: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Order {
+    Start(String),
+    Pause(u64),
+    Resume(u64),
+}
+
+/// The program around the server. Everything is called from other threads.
+pub trait Host: Send + Sync {
+    /// There is news: see [`Phone::take_news`], for example.
+    fn changed(&self) {}
+    /// The user allows phones to search.
+    fn may_search(&self) -> bool {
+        false
+    }
+    /// Files that fit, the best first.
+    fn find(&self, _text: &str) -> Vec<PathBuf> {
+        Vec::new()
+    }
+    fn has_downloads(&self) -> bool {
+        false
+    }
+    /// The newest first; `None` when this program has no downloads.
+    fn downloads(&self) -> Option<Vec<Loading>> {
+        None
+    }
+    fn download(&self, _order: Order) -> Result<(), String> {
+        Err("Not available".into())
+    }
+}
+
+/// What the page on this PC shows, for as long as it is open.
+#[derive(Clone)]
+pub struct Code {
+    pub address: Ipv4Addr,
+    pub url: String,
+    pub picture: Arc<Picture>,
+    place: SocketAddr,
+    secret: String,
+}
+
+struct Session {
+    code: Code,
+    /// The last sign of life, or the start.
+    used: Instant,
+    _door: Door,
+}
+
+/// Paths that were shown to a phone, by number.
+#[derive(Default)]
+struct Found {
+    last: u64,
+    files: VecDeque<(u64, PathBuf)>,
+}
+
+impl Found {
+    fn number(&mut self, path: &Path) -> u64 {
+        if let Some((number, _)) = self.files.iter().find(|(_, p)| p == path) {
+            return *number;
+        }
+        self.last += 1;
+        self.files.push_back((self.last, path.into()));
+        if self.files.len() > MOST_FOUND {
+            self.files.pop_front();
+        }
+        self.last
+    }
+
+    fn path(&self, number: u64) -> Option<PathBuf> {
+        self.files.iter().find(|(n, _)| *n == number).map(|(_, path)| path.clone())
+    }
+}
+
 /// What the server threads work with.
 pub(crate) struct Shared {
-    token: String,
-    arabic: bool,
+    host: Box<dyn Host>,
+    trust: Trust,
+    arabic: AtomicBool,
     inbox: PathBuf,
+    /// Where scanned pages wait for the rest.
+    scans: PathBuf,
+    session: Mutex<Option<Session>>,
+    /// For trusted phones, while one of their networks is there.
+    door: Mutex<Option<Door>>,
+    /// Why there is no such door although there should be.
+    trouble: Mutex<Option<String>>,
+    /// The addresses at which it may be used.
+    open_at: Mutex<Vec<Ipv4Addr>>,
     offered: Mutex<Vec<PathBuf>>,
     text: Mutex<String>,
     received: Mutex<Vec<Received>>,
-    /// The last sign of life from the phone.
+    /// How many of them have been announced.
+    announced: AtomicUsize,
+    found: Mutex<Found>,
+    /// The last sign of life from any phone.
     seen: Mutex<Option<Instant>>,
-    started: Instant,
-    stopped: AtomicBool,
     connections: AtomicUsize,
     /// The phone may see and control this PC.
     remote: AtomicBool,
     /// Counts viewers; only the latest one goes on.
     viewer: AtomicUsize,
     is_watched: AtomicBool,
-    changed: Box<dyn Fn() + Send + Sync>,
+}
+
+/// A port that is listened on, as long as this exists.
+struct Door {
+    place: SocketAddr,
+    stopped: Arc<AtomicBool>,
+}
+
+impl Door {
+    fn open(shared: &Arc<Shared>, address: Ipv4Addr, port: u16, is_trusted: bool) -> std::io::Result<Self> {
+        let listener = TcpListener::bind((address, port))?;
+        let place = listener.local_addr()?;
+        let stopped = Arc::new(AtomicBool::new(false));
+        let (shared, flag) = (shared.clone(), stopped.clone());
+        std::thread::Builder::new()
+            .name("phone".into())
+            .spawn(move || serve::listen(&listener, &shared, &flag, is_trusted))?;
+        Ok(Self { place, stopped })
+    }
+}
+
+impl Drop for Door {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Relaxed);
+        // Wake the thread that waits for a connection.
+        let mut place = self.place;
+        if place.ip().is_unspecified() {
+            place.set_ip(Ipv4Addr::LOCALHOST.into());
+        }
+        std::thread::spawn(move || TcpStream::connect_timeout(&place, Duration::from_secs(2)));
+    }
 }
 
 impl Shared {
-    fn stop(&self, place: SocketAddr) {
-        self.stopped.store(true, Ordering::Relaxed);
-        // Wake the thread that waits for a connection.
-        std::thread::spawn(move || TcpStream::connect_timeout(&place, Duration::from_secs(2)));
+    /// Open or close the door for trusted phones, as the networks are now.
+    fn update_door(&self, this: &Arc<Self>) {
+        // Held to the end, so that two of these do not get in each other's way.
+        let mut door = self.door.lock();
+        let addresses = self.trust.open_addresses();
+        let is_wanted = !addresses.is_empty();
+        *self.open_at.lock() = addresses;
+        if !is_wanted {
+            *door = None;
+            *self.trouble.lock() = None;
+        } else if door.is_none() {
+            // At every address, so that it survives when one goes and comes
+            // back. The connections are sorted out one by one.
+            match Door::open(this, Ipv4Addr::UNSPECIFIED, self.trust.port(), true) {
+                Ok(new) => (*door, *self.trouble.lock()) = (Some(new), None),
+                Err(e) => *self.trouble.lock() = Some(format!("Trusted phones cannot connect: {e}")),
+            }
+        }
     }
 }
 
 pub struct Phone {
     shared: Arc<Shared>,
-    place: SocketAddr,
-    pub address: Ipv4Addr,
-    pub url: String,
-    pub picture: Picture,
+    /// Makes the thread that watches the networks look again.
+    ring: Sender<()>,
+    is_over: Arc<AtomicBool>,
 }
 
 /// Addresses of this PC that a phone could reach, the most likely one first.
@@ -108,75 +269,125 @@ fn secret() -> Result<String, String> {
     Ok(bytes.iter().map(|b| char::from(LETTERS[usize::from(b % 32)])).collect())
 }
 
+fn draw(url: String, address: Ipv4Addr, place: SocketAddr, secret: String) -> Result<Code, String> {
+    let picture = Arc::new(qr::encode(&url).ok_or("The address does not fit into a QR code")?);
+    Ok(Code { address, url, picture, place, secret })
+}
+
 impl Phone {
-    /// `changed` is called from other threads whenever there is news.
-    pub fn start(
-        address: Ipv4Addr,
-        inbox: PathBuf,
-        arabic: bool,
-        changed: impl Fn() + Send + Sync + 'static,
-    ) -> Result<Self, String> {
-        let failed = |e: std::io::Error| format!("The connection could not be opened: {e}");
-        let listener = TcpListener::bind((address, 0)).map_err(failed)?;
-        let place = listener.local_addr().map_err(failed)?;
-        let token = secret()?;
-        let url = format!("http://{place}/{token}/");
-        let picture = qr::encode(&url).ok_or("The address does not fit into a QR code")?;
+    /// Trusted phones can connect from now on; a code is there only after
+    /// [`Self::open`].
+    pub fn new(inbox: PathBuf, arabic: bool, trust: Trust, host: Box<dyn Host>) -> Result<Self, String> {
         let shared = Arc::new(Shared {
-            token,
-            arabic,
+            host,
+            trust,
+            arabic: AtomicBool::new(arabic),
             inbox,
+            scans: std::env::temp_dir().join(format!("rustydash-scan-{}", secret()?)),
+            session: Mutex::default(),
+            door: Mutex::default(),
+            trouble: Mutex::default(),
+            open_at: Mutex::default(),
             offered: Mutex::default(),
             text: Mutex::default(),
             received: Mutex::default(),
+            announced: AtomicUsize::new(0),
+            found: Mutex::default(),
             seen: Mutex::default(),
-            started: Instant::now(),
-            stopped: AtomicBool::new(false),
             connections: AtomicUsize::new(0),
             remote: AtomicBool::new(false),
             viewer: AtomicUsize::new(0),
             is_watched: AtomicBool::new(false),
-            changed: Box::new(changed),
         });
-        let serving = shared.clone();
+        let (ring, rung) = bounded(1);
+        let is_over = Arc::new(AtomicBool::new(false));
+        let (watched, over, wake) = (Arc::downgrade(&shared), is_over.clone(), ring.clone());
         std::thread::Builder::new()
-            .name("phone".into())
-            .spawn(move || serve::listen(&listener, &serving))
-            .map_err(failed)?;
-        let phone = Self { shared, place, address, url, picture };
-        phone.close_when_idle();
-        Ok(phone)
+            .name("phone networks".into())
+            .spawn(move || {
+                let _watch = network::Watch::new(move || {
+                    let _ = wake.try_send(());
+                });
+                while let Some(shared) = watched.upgrade().filter(|_| !over.load(Ordering::Relaxed)) {
+                    shared.update_door(&shared);
+                    let is_used = shared.trust.is_used();
+                    drop(shared);
+                    let next =
+                        if is_used { rung.recv_timeout(LOOK_EVERY) } else { rung.recv().map_err(Into::into) };
+                    if next == Err(RecvTimeoutError::Disconnected) {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| format!("The connection could not be opened: {e}"))?;
+        Ok(Self { shared, ring, is_over })
+    }
+
+    pub fn set_arabic(&self, arabic: bool) {
+        self.shared.arabic.store(arabic, Ordering::Relaxed);
+    }
+
+    /// Make a new code for one address of this PC.
+    pub fn open(&self, address: Ipv4Addr) -> Result<(), String> {
+        let door = Door::open(&self.shared, address, 0, false)
+            .map_err(|e| format!("The connection could not be opened: {e}"))?;
+        let (place, secret) = (door.place, secret()?);
+        let code = draw(format!("http://{place}/{secret}/"), address, place, secret)?;
+        *self.shared.session.lock() = Some(Session { code, used: Instant::now(), _door: door });
+        self.shared.remote.store(false, Ordering::Relaxed);
+        self.close_when_idle();
+        Ok(())
     }
 
     fn close_when_idle(&self) {
-        let (shared, place) = (Arc::downgrade(&self.shared), self.place);
+        let shared = Arc::downgrade(&self.shared);
+        let secret = self.code().map(|c| c.secret);
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(20));
-                let Some(shared) = shared.upgrade().filter(|s| !s.stopped.load(Ordering::Relaxed)) else {
-                    return;
-                };
-                if shared.seen.lock().unwrap_or(shared.started).elapsed() > OPEN_FOR {
-                    shared.stop(place);
-                    (shared.changed)();
+                let Some(shared) = shared.upgrade() else { return };
+                let mut session = shared.session.lock();
+                match &*session {
+                    Some(s) if Some(&s.code.secret) != secret.as_ref() => return,
+                    Some(s) if s.used.elapsed() > OPEN_FOR => {
+                        *session = None;
+                        drop(session);
+                        shared.host.changed();
+                        return;
+                    }
+                    Some(_) => {}
+                    None => return,
                 }
             }
         });
     }
 
-    /// Closed by itself, because nobody used it.
-    pub fn is_over(&self) -> bool {
-        self.shared.stopped.load(Ordering::Relaxed)
+    /// The code is no longer good, and nothing is offered. Trusted phones stay.
+    pub fn close(&self) {
+        *self.shared.session.lock() = None;
+        self.shared.remote.store(false, Ordering::Relaxed);
+        self.shared.offered.lock().clear();
+        self.shared.text.lock().clear();
+        self.shared.received.lock().clear();
+        self.shared.announced.store(0, Ordering::Relaxed);
+    }
+
+    /// `None` before [`Self::open`], and when nobody used it for a while.
+    pub fn code(&self) -> Option<Code> {
+        self.shared.session.lock().as_ref().map(|s| s.code.clone())
     }
 
     /// Let the phone see the screen and use mouse and keyboard. The code then
     /// leads right there.
-    pub fn set_remote(&mut self, allowed: bool) {
+    pub fn set_remote(&self, allowed: bool) {
         self.shared.remote.store(allowed, Ordering::Relaxed);
-        let page = if allowed { "screen" } else { "" };
-        let url = format!("http://{}/{}/{page}", self.place, self.shared.token);
-        if let Some(picture) = qr::encode(&url) {
-            (self.url, self.picture) = (url, picture);
+        if let Some(session) = &mut *self.shared.session.lock() {
+            let code = session.code.clone();
+            let page = if allowed { "screen" } else { "" };
+            let url = format!("http://{}/{}/{page}", code.place, code.secret);
+            if let Ok(code) = draw(url, code.address, code.place, code.secret) {
+                session.code = code;
+            }
         }
     }
 
@@ -206,6 +417,13 @@ impl Phone {
         self.shared.received.lock().clone()
     }
 
+    /// The latest thing that arrived since the last call.
+    pub fn take_news(&self) -> Option<Received> {
+        let received = self.shared.received.lock();
+        let before = self.shared.announced.swap(received.len(), Ordering::Relaxed);
+        received.get(before..)?.last().cloned()
+    }
+
     pub fn inbox(&self) -> PathBuf {
         self.shared.inbox.clone()
     }
@@ -214,11 +432,40 @@ impl Phone {
     pub fn is_connected(&self) -> bool {
         self.shared.seen.lock().is_some_and(|t| t.elapsed() < GONE_AFTER)
     }
+
+    pub fn trust(&self) -> &Trust {
+        &self.shared.trust
+    }
+
+    /// Why trusted phones cannot connect.
+    pub fn trouble(&self) -> Option<String> {
+        self.shared.trouble.lock().clone()
+    }
+
+    /// Whether trusted phones may connect in this network.
+    pub fn set_allowed(&self, network: &Network, allowed: bool) -> Result<(), String> {
+        self.shared.trust.set_allowed(network, allowed)?;
+        self.shared.update_door(&self.shared);
+        let _ = self.ring.try_send(());
+        Ok(())
+    }
+
+    /// The icon on this phone leads nowhere from now on.
+    pub fn distrust(&self, device: &Device) -> Result<(), String> {
+        self.shared.trust.remove(&device.key)?;
+        self.shared.update_door(&self.shared);
+        Ok(())
+    }
 }
 
 impl Drop for Phone {
     fn drop(&mut self) {
-        self.shared.stop(self.place);
+        self.is_over.store(true, Ordering::Relaxed);
+        let _ = self.ring.try_send(());
+        *self.shared.session.lock() = None;
+        self.shared.open_at.lock().clear();
+        *self.shared.door.lock() = None;
+        let _ = std::fs::remove_dir_all(&self.shared.scans);
     }
 }
 
@@ -242,10 +489,12 @@ pub fn open_firewall() -> Result<Done, Failure> {
     }
     // Includes the rule that blocks it, left by "Cancel" in Windows' question.
     run(&["delete", "rule", "name=all", "dir=in", &program]);
+    // For the program under its old name.
+    run(&["delete", "rule", "name=apex-launch (phone)", "dir=in"]);
     let is_added = run(&[
         "add",
         "rule",
-        "name=apex-launch (phone)",
+        "name=RustyDash (phone)",
         "dir=in",
         "action=allow",
         "protocol=TCP",

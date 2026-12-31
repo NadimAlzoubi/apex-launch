@@ -1,4 +1,4 @@
-//! UI-independent engine behind apex-launch.
+//! UI-independent engine behind RustyDash.
 //!
 //! Nothing in this crate opens a window or draws. It turns text into typed
 //! results; the UI crate decides how to show them, asks before anything
@@ -13,7 +13,7 @@ pub mod desk;
 pub mod download;
 pub mod filters;
 pub mod folder;
-#[cfg(any(feature = "tool-dupes", feature = "tool-download"))]
+#[cfg(any(feature = "tool-dupes", feature = "tool-download", feature = "tool-phone"))]
 mod hash;
 pub mod index;
 pub mod keyboard;
@@ -31,4 +31,6 @@ pub mod speed;
 pub mod store;
 pub mod toolbox;
 pub mod tools;
+#[cfg(feature = "tool-download")]
+pub mod update;
 pub mod windows;

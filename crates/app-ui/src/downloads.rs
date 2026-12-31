@@ -1,13 +1,16 @@
 //! The page with the downloads. The work is done by `core_engine::download`,
 //! which goes on while this page or the whole window is closed.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use core_engine::download::{self, Engine, Options, Request, State, View, host_of};
 use core_engine::os;
 use core_engine::toolbox::Question;
+use crossbeam_channel::Sender;
 use eframe::egui::{self, Key, Modifiers, Rect, Sense, Ui, pos2, vec2};
+use parking_lot::Mutex;
 
 use crate::app::Launcher;
 use crate::desk_view::Weight;
@@ -20,6 +23,71 @@ use crate::win::host::Event;
 use crate::win::{self, clipboard, shell};
 
 const ROW: f32 = 84.0;
+
+/// The engine, which starts with the first download or a look at the list. Used
+/// by the window and for phones.
+pub struct Downloads {
+    engine: OnceLock<Engine>,
+    make: Box<dyn Fn(Option<usize>) -> Engine + Send + Sync>,
+    connections: Mutex<Option<usize>>,
+}
+
+impl Downloads {
+    pub fn new(
+        ctx: &egui::Context,
+        reports: &Sender<Event>,
+        on_screen: &Arc<AtomicBool>,
+        connections: Option<usize>,
+    ) -> Self {
+        let (reports, wake, on_screen) = (reports.clone(), ctx.clone(), on_screen.clone());
+        let make = move |connections| {
+            let (reports, wake, on_screen) = (reports.clone(), wake.clone(), on_screen.clone());
+            let options = Options { connections, ..Options::default() };
+            Engine::new(options, &win::data_dir().join("downloads"), move |id, event| {
+                if event == download::Event::Progress {
+                    // Nobody sees the numbers of a hidden window.
+                    if on_screen.load(Ordering::Relaxed) {
+                        wake.request_repaint();
+                    }
+                    return;
+                }
+                let _ = reports.send(Event::DownloadNews(id, event));
+                wake.request_repaint();
+            })
+        };
+        Self { engine: OnceLock::new(), make: Box::new(make), connections: Mutex::new(connections) }
+    }
+
+    pub fn engine(&self) -> &Engine {
+        self.engine.get_or_init(|| (self.make)(*self.connections.lock()))
+    }
+
+    /// Only if there is something to do for it.
+    pub fn running(&self) -> Option<&Engine> {
+        self.engine.get()
+    }
+
+    pub fn set_connections(&self, connections: Option<usize>) {
+        *self.connections.lock() = connections;
+        if let Some(engine) = self.running() {
+            engine.set_connections(connections);
+        }
+    }
+
+    /// Into the Downloads folder.
+    pub fn start(&self, url: String, sha256: Option<[u8; 32]>) -> Result<u64, String> {
+        let folder = shell::downloads().ok_or("The Downloads folder was not found")?;
+        self.engine().start(Request { url, folder, sha256 }).map_err(|e| e.to_string())
+    }
+
+    /// The newest first.
+    pub fn views(&self) -> Vec<View> {
+        let mut views = self.running().map(Engine::views).unwrap_or_default();
+        views.retain(|v| v.state != State::Cancelled);
+        views.reverse();
+        views
+    }
+}
 
 #[derive(Default)]
 pub struct DownloadsPage {
@@ -100,54 +168,30 @@ fn main_act(view: &View) -> (&'static str, Act) {
 }
 
 impl Launcher {
-    pub(crate) fn open_downloads(&mut self, ctx: &egui::Context, wanted: Option<(String, Option<[u8; 32]>)>) {
+    pub(crate) fn open_downloads(&mut self, wanted: Option<(String, Option<[u8; 32]>)>) {
         self.menu = None;
-        self.prepare_downloads(ctx);
+        self.downloads.engine();
         self.downloads_page = Some(DownloadsPage::default());
         if let Some((url, sha256)) = wanted {
             self.add_download(url, sha256);
         }
     }
 
-    fn prepare_downloads(&mut self, ctx: &egui::Context) {
-        if self.downloads.is_some() {
-            return;
-        }
-        let (reports, wake, on_screen) = (self.reports.clone(), ctx.clone(), self.shared.on_screen.clone());
-        let options = Options { connections: self.config.download_connections.fixed(), ..Options::default() };
-        let records = win::data_dir().join("downloads");
-        self.downloads = Some(Engine::new(options, &records, move |id, event| {
-            if event == download::Event::Progress {
-                // Nobody sees the numbers of a hidden window.
-                if on_screen.load(Ordering::Relaxed) {
-                    wake.request_repaint();
-                }
-                return;
-            }
-            let _ = reports.send(Event::DownloadNews(id, event));
-            wake.request_repaint();
-        }));
-    }
-
     fn add_download(&mut self, url: String, sha256: Option<[u8; 32]>) {
-        let Some(engine) = &self.downloads else { return };
-        let Some(folder) = shell::downloads() else {
-            return self.set_notice("The Downloads folder was not found");
-        };
-        match engine.start(Request { url, folder, sha256 }) {
+        match self.downloads.start(url, sha256) {
             Ok(id) => {
-                let place = engine.views().iter().rev().position(|v| v.id == id);
+                let place = self.downloads.views().iter().position(|v| v.id == id);
                 if let Some(page) = &mut self.downloads_page {
                     page.selected = place.unwrap_or(0);
                     page.scroll = page.selected as f32 * ROW;
                 }
             }
-            Err(error) => self.set_notice(error.to_string()),
+            Err(error) => self.set_notice(error),
         }
     }
 
     pub(crate) fn download_news(&mut self, id: u64, event: &download::Event) {
-        let Some(view) = self.downloads.as_ref().and_then(|e| e.view(id)) else { return };
+        let Some(view) = self.downloads.running().and_then(|e| e.view(id)) else { return };
         match event {
             download::Event::State(State::Finished) => {
                 self.tell(format!("Downloaded “{}”", download::title(&view)));
@@ -169,27 +213,19 @@ impl Launcher {
         }
     }
 
-    /// The newest first.
-    fn download_views(&self) -> Vec<View> {
-        let mut views = self.downloads.as_ref().map(Engine::views).unwrap_or_default();
-        views.retain(|v| v.state != State::Cancelled);
-        views.reverse();
-        views
-    }
-
     fn selected_download(&self) -> Option<View> {
         let selected = self.downloads_page.as_ref()?.selected;
-        self.download_views().into_iter().nth(selected)
+        self.downloads.views().into_iter().nth(selected)
     }
 
     pub(crate) fn cancel_download(&mut self, id: u64) {
-        if let Some(engine) = &self.downloads {
+        if let Some(engine) = self.downloads.running() {
             engine.cancel(id);
         }
     }
 
     fn act_on_download(&mut self, view: &View, act: Act) {
-        let Some(engine) = &self.downloads else { return };
+        let Some(engine) = self.downloads.running() else { return };
         match act {
             Act::Pause => engine.pause(view.id),
             Act::Resume => engine.resume(view.id),
@@ -219,7 +255,7 @@ impl Launcher {
         repeat: bool,
         modifiers: Modifiers,
     ) {
-        let count = self.download_views().len();
+        let count = self.downloads.views().len();
         let Some(page) = &mut self.downloads_page else { return };
         match key {
             Key::Escape if !repeat => self.downloads_page = None,
@@ -271,7 +307,7 @@ impl Launcher {
             self.paste_download();
         }
 
-        let views = self.download_views();
+        let views = self.downloads.views();
         let Some(page) = &mut self.downloads_page else { return };
         page.selected = page.selected.min(views.len().saturating_sub(1));
         page.scroll -= wheel_over(ui, ink.rect(body));

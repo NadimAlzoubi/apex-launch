@@ -26,18 +26,18 @@ const MANIFEST_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="y
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=assets/apex.ico");
+    println!("cargo:rerun-if-changed=assets/rustydash.ico");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return;
     }
     let mut file = Vec::new();
     // An empty entry marks this as a 32-bit resource file.
     resource(&mut file, 0, 0, &[]);
-    icons(&mut file, &std::fs::read("assets/apex.ico").expect("assets/apex.ico"));
+    icons(&mut file, &std::fs::read("assets/rustydash.ico").expect("assets/rustydash.ico"));
     resource(&mut file, VERSION, 1, &version_info());
     resource(&mut file, MANIFEST, 1, MANIFEST_XML.as_bytes());
 
-    let path = PathBuf::from(std::env::var_os("OUT_DIR").expect("set by Cargo")).join("apex.res");
+    let path = PathBuf::from(std::env::var_os("OUT_DIR").expect("set by Cargo")).join("rustydash.res");
     std::fs::write(&path, file).expect("OUT_DIR is writable");
     println!("cargo:rustc-link-arg-bins={}", path.display());
 }
@@ -104,13 +104,13 @@ fn version_info() -> Vec<u8> {
         .flat_map(u32::to_le_bytes)
         .collect();
     let strings: Vec<Vec<u8>> = [
-        ("CompanyName", "apex-launch"),
-        ("FileDescription", "apex-launch"),
+        ("CompanyName", "RustyDash"),
+        ("FileDescription", "RustyDash"),
         ("FileVersion", &version),
-        ("InternalName", "apex-launch"),
+        ("InternalName", "RustyDash"),
         ("LegalCopyright", "MIT License"),
-        ("OriginalFilename", "apex-launch.exe"),
-        ("ProductName", "apex-launch"),
+        ("OriginalFilename", "rustydash.exe"),
+        ("ProductName", "RustyDash"),
         ("ProductVersion", &version),
     ]
     .into_iter()

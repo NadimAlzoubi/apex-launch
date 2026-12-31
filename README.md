@@ -1,15 +1,16 @@
-# apex-launch
+# RustyDash
 
 <a href="README.ar.md"><img src="docs/button-arabic.svg" alt="اقرأ بالعربية" height="36"></a>
 
 An offline launcher, instant file search and toolbox for Windows, in one `.exe`:
-PDF tools, bulk renaming, files, scans and text between phone and PC, and this
-PC shown and controlled on the phone.
+PDF tools, bulk renaming, files, scans and text between phone and PC, and the
+files, films and screen of this PC on the phone.
 Press **Alt+Space** or click the golden peak on the taskbar, type, press **Enter**.
 
-It needs no internet: no telemetry, no web results, no updates, no WebView2, no
-runtime to install. Only the network tools you start (`ping`, `scan`, `smb`,
-`ssh`, `get`), the phone page while it is open, and network folders you search contact
+It needs no internet: no telemetry, no web results, no WebView2, no runtime to
+install, and it looks for a newer version only when you press the button for that.
+Only the network tools you start (`ping`, `scan`, `smb`, `ssh`, `get`), the phone
+page while it is open or a phone is trusted, and network folders you search contact
 other computers. It is written in Rust with a native UI
 (egui) in English or Arabic, light or dark, and bundles its fonts.
 
@@ -17,9 +18,12 @@ other computers. It is written in Rust with a native UI
 
 <p dir="rtl" align="right">مشغّل برامج وبحث فوري عن الملفات في Windows، يعمل دون إنترنت، وواجهته بالعربية أو الإنجليزية. يدعم البحث بالأسماء العربية، والكتابة من اليمين إلى اليسار، وتصحيح النص المكتوب بلغة لوحة المفاتيح الخطأ. وفيه أدوات PDF كاملة، وإعادة تسمية جماعية، وتبادل الملفات والنصوص مع الهاتف برمز QR، واستخدام الهاتف ماسحًا ضوئيًا، وعرض شاشة الكمبيوتر على الهاتف والتحكم بها.</p>
 
-**[Download the installer](https://github.com/NadimAlzoubi/apex-launch/releases/latest)**
+**[Download the installer](https://github.com/NadimAlzoubi/rustydash/releases/latest)**
 for Windows 10 or 11 (64-bit). It is not code-signed, so Windows may warn before
 it starts: choose *More info*, then *Run anyway*.
+
+Up to version 0.8.0 this program was called **apex-launch**. The RustyDash installer
+replaces it and keeps your settings, history and unfinished downloads.
 
 ## Using it
 
@@ -126,16 +130,39 @@ shown side by side before anything happens, no file is ever overwritten, and
 and a page opens there, without an app:
 
 - **Files** in both directions. What the phone sends arrives in
-  `Downloads\apex-launch`.
+  `Downloads\RustyDash`.
 - **Scan**: photograph pages; each is straightened and cleaned, and all of them
   arrive as one PDF.
 - **Text** in both directions, such as a link or a number.
+- **Search** the indexed files of this PC, and tap one to copy it. Films, music
+  and pictures open in the page, and you can jump to any point of a film. What
+  plays depends on the phone: MP4 nearly always, MKV sometimes, AVI and WMV
+  rarely. Off until you switch on *Find files of this PC from the phone*.
+- **Downloads**: paste the address of a file, and this PC downloads it. Follow,
+  pause and continue it from the phone.
 
-The address contains a random secret, works only while that page is open in
-apex-launch, and ends after 15 minutes without a phone. The connection is **not
+The address in the code contains a random secret, works only while that page is
+open in RustyDash, and ends after 15 minutes without a phone. The connection is **not
 encrypted**, so avoid it on public networks. If the page does not open, choose
 *The page does not open?* to allow it in the Windows firewall, and check that a
 VPN or a guest Wi-Fi does not separate the two devices.
+
+### Trusted phones
+
+Switch on *Trusted phones in “your Wi-Fi”* on the same page, scan the code once,
+and tap *Trust this phone*. Then add the page to the home screen of the phone:
+its icon opens the page from then on, without a code, whenever this PC is on and
+RustyDash runs in the background.
+
+- It works only in networks where you switched it on, at TCP port 47815.
+- Every phone has a secret of its own, 32 random characters in the address behind
+  the icon. The list on the page shows when each was last used, and the cross
+  next to it ends its access at once.
+- Whoever has that address gets in, and the connection is **not encrypted**, so
+  switch it on only at home or in another network you trust.
+- The icon uses the name of this PC if the phone understands it, and its address
+  otherwise. If the router then gives this PC another address, scan again.
+- A trusted phone sees the screen of this PC only while you allow that here.
 
 ### This PC on the phone
 
@@ -157,7 +184,7 @@ arrows, `F1` to `F12`, volume and playback), a way to copy the selection to the
 phone, and buttons that minimise, resize and close windows.
 
 - Whoever has the link controls this PC, and the connection is **not
-  encrypted**: use it on Wi-Fi you trust. Leaving the page in apex-launch, or
+  encrypted**: use it on Wi-Fi you trust. Leaving the page in RustyDash, or
   turning the switch off, ends it at once. One phone at a time.
 - Windows of programs that run as administrator can be seen but not controlled.
   The administrator prompt and the lock screen are not shown.
@@ -239,10 +266,10 @@ continued. Pages that need a login in the browser do not work. The code is in
 
 The settings page (`Ctrl+,`, or the menu of the tray icon) covers the language,
 theme, colors, shortcut, start with Windows, taskbar button, preview, connections for
-downloads, histories and the indexed folders. The version is at the bottom. Changes apply at once. Language and theme follow Windows
+downloads, search from the phone, histories and the indexed folders. Changes apply at once. Language and theme follow Windows
 until you choose one.
 
-Everything is kept in `%APPDATA%\apex-launch\config.toml`, which has comments and
+Everything is kept in `%APPDATA%\RustyDash\config.toml`, which has comments and
 a few more options. The settings page leaves your comments in place. After editing
 the file yourself, apply it with `> Reload configuration`. For example:
 
@@ -277,9 +304,9 @@ notes_file = 'D:\Support\notes.txt'
 You need Rust 1.95 or later and the Visual Studio Build Tools (C++ workload).
 
 ```powershell
-.\scripts\build-release.ps1            # test, lint, build dist\apex-launch.exe
+.\scripts\build-release.ps1            # test, lint, build dist\rustydash.exe
 .\scripts\setup-windows.ps1 -Install   # install for the current user
-.\scripts\build-installer.ps1          # or: an installer to share, dist\apex-launch-<version>-setup.exe
+.\scripts\build-installer.ps1          # or: an installer to share, dist\rustydash-<version>-setup.exe
 ```
 
 For a smaller program, choose the optional tools (the feature flags above):
@@ -321,16 +348,26 @@ unavailable, it watches folders and rescans at every start.
 By default your user folder and every other fixed drive are indexed, without
 hidden files. Set `roots` to change that.
 
+### Updates
+
+*Check for updates*, at the bottom of the settings page, asks GitHub for the
+newest version. *Update now* downloads its installer, compares it with the SHA-256
+that GitHub publishes for it, and installs it without questions: the window closes for a
+moment and opens again. Settings stay as they are, and unfinished downloads wait
+in the list. Nothing is asked or downloaded unless you press the button. A copy
+that was not installed with the installer only offers the page with the new one.
+
 ## Privacy
 
 Clipboard history is stored **unencrypted** in
-`%LOCALAPPDATA%\apex-launch\apex.db`, readable by your Windows account. Text
+`%LOCALAPPDATA%\RustyDash\rustydash.db`, readable by your Windows account. Text
 that password managers mark as private is not recorded, but not every program
 marks its secrets. Turn the history off with `enabled = false` under
 `[clipboard]`.
 
 Searches that led to something are kept in the same place, the last 50. Passwords, download addresses,
-notes and QR texts typed for the tools are not among them. `> Clear search history`
+notes and QR texts typed for the tools are not among them. Names of trusted
+phones and a hash of their secrets are in `phones.toml` in the same folder. `> Clear search history`
 deletes them, and `search_history = false` stops recording.
 
 ## Known limits
@@ -342,7 +379,7 @@ deletes them, and `search_history = false` stops recording.
 - The taskbar button is a window that stays minimized, so it appears in Alt+Tab.
 - Windows does not let programs pin themselves to the taskbar. The installer shows
   how to do it.
-- A scheduled `sleep` needs apex-launch to keep running. A scheduled `shutdown`
+- A scheduled `sleep` needs RustyDash to keep running. A scheduled `shutdown`
   does not: Windows itself carries it out.
 - Searching inside files does not cover scanned pages, encrypted PDF files, old
   Office formats (`.doc`, `.xls`), or files that OneDrive keeps online only.

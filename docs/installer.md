@@ -1,6 +1,6 @@
 # The installer
 
-`dist\apex-launch-<version>-setup.exe` is one offline file, in English and
+`dist\rustydash-<version>-setup.exe` is one offline file, in English and
 Arabic. It installs for the current user, so it needs no administrator rights.
 
 ## Build
@@ -34,11 +34,19 @@ clipboard history. If the installer runs in Arabic, so does the program;
 otherwise it follows the language of Windows. An existing `config.toml` keeps these choices; only the
 startup setting follows the installer.
 
+## Replacing apex-launch
+
+Up to version 0.8.0 the program was called apex-launch. The installer finds it by
+its uninstall entry, repeats the choices made for it, and removes it once the new
+program is in place. RustyDash moves the settings and data folders to its own
+name when it first starts. A taskbar pin of the old program has to be made again,
+and phones have to be let through the firewall again.
+
 ## Pinning to the taskbar
 
 Windows 10 and 11 reserve pinning for the user: there is no supported way for an
 installer to do it, and the workarounds break with updates. So the installer
-starts apex-launch, whose golden peak then shows on the taskbar, and explains:
+starts RustyDash, whose golden peak then shows on the taskbar, and explains:
 right-click it and choose "Pin to taskbar".
 
 Organizations can pin it for everyone with a taskbar layout policy
@@ -48,12 +56,16 @@ menu shortcut.
 ## Without questions
 
 ```powershell
-apex-launch-0.6.0-setup.exe /VERYSILENT /TASKS="startup,startmenu,path" /HOTKEY="Ctrl+Space" /CLIPBOARD=off
+rustydash-0.9.0-setup.exe /VERYSILENT /TASKS="startup,startmenu,path" /HOTKEY="Ctrl+Space" /CLIPBOARD=off
 ```
 
 `/NOSTART` does not start the program afterwards. `/HOTKEY` accepts
 `Alt+Space`, `Ctrl+Space`, `Ctrl+Shift+Space` and `Win+Shift+Space`. Run it as
 the user it is for.
+
+The update button of the program uses `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /UPDATE`.
+With `/UPDATE`, "Start with Windows" stays as it is set in the program, and the
+window opens again at the end, also when nothing was installed.
 
 ## Uninstall
 

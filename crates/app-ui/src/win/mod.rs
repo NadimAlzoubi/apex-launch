@@ -4,6 +4,7 @@ pub mod apps;
 pub mod clipboard;
 pub mod host;
 pub mod icons;
+mod renamed;
 pub mod shell;
 
 pub use core_engine::windows::{self as switcher, WindowId, foreground as foreground_window};
@@ -47,22 +48,32 @@ pub fn wide(text: &str) -> Vec<u16> {
 }
 
 fn known_folder(variable: &str) -> PathBuf {
-    std::env::var_os(variable).map_or_else(std::env::temp_dir, PathBuf::from).join("apex-launch")
+    std::env::var_os(variable).map_or_else(std::env::temp_dir, PathBuf::from)
 }
 
 pub fn config_path() -> PathBuf {
-    known_folder("APPDATA").join("config.toml")
+    renamed::folder(&known_folder("APPDATA")).join("config.toml")
 }
 
 /// Database, index snapshot and log: machine-specific, so not in roaming.
 pub fn data_dir() -> PathBuf {
-    known_folder("LOCALAPPDATA")
+    renamed::folder(&known_folder("LOCALAPPDATA"))
 }
 
-/// Append one line to `apex.log`, starting over once it reaches 1 MB.
+/// Take over what the program left under its old name. Before anything else
+/// uses the folders.
+pub fn adopt_old_folders() {
+    for variable in ["APPDATA", "LOCALAPPDATA"] {
+        if let Err(e) = renamed::adopt(&known_folder(variable)) {
+            log(&format!("the folder of the old name in {variable} was not taken over: {e}"));
+        }
+    }
+}
+
+/// Append one line to `rustydash.log`, starting over once it reaches 1 MB.
 pub fn log(message: &str) {
     use std::io::Write;
-    let path = data_dir().join("apex.log");
+    let path = data_dir().join("rustydash.log");
     let _ = std::fs::create_dir_all(data_dir());
     let too_big = std::fs::metadata(&path).is_ok_and(|m| m.len() > 1 << 20);
     let file =
@@ -76,7 +87,7 @@ pub fn log(message: &str) {
 
 /// True for the first instance in this session. The mutex lives until exit.
 pub fn claim_single_instance() -> bool {
-    let name = wide("Local\\apex-launch-instance");
+    let name = wide("Local\\rustydash-instance");
     // SAFETY: `name` is NUL-terminated. The handle is leaked on purpose.
     unsafe {
         let mutex = CreateMutexW(null(), 0, name.as_ptr());
@@ -91,7 +102,7 @@ pub fn attach_console() {
 }
 
 pub fn error_box(message: &str) {
-    let (text, title) = (wide(message), wide("apex-launch"));
+    let (text, title) = (wide(message), wide("RustyDash"));
     // SAFETY: both strings are NUL-terminated.
     unsafe { MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR) };
 }

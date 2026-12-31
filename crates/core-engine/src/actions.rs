@@ -145,7 +145,7 @@ pub const ACTIONS: &[ActionInfo] = &[
     ),
     info(
         Action::Preferences,
-        "apex-launch settings",
+        "RustyDash settings",
         "Language, colors, shortcut and folders",
         "preferences options language theme إعدادات اللغة المظهر",
         None,
@@ -164,7 +164,7 @@ pub const ACTIONS: &[ActionInfo] = &[
         "refresh settings إعادة تحميل الإعدادات",
         None,
     ),
-    info(Action::Quit, "Quit apex-launch", "Stop the background process", "exit close إنهاء", None),
+    info(Action::Quit, "Quit RustyDash", "Stop the background process", "exit close إنهاء", None),
 ];
 
 impl Action {

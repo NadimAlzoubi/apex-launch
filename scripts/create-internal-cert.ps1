@@ -4,7 +4,7 @@
 .DESCRIPTION
   The private key stays in your Windows certificate store (Cert:\CurrentUser\My)
   and cannot be exported unless you pass -PfxPath. The public part is written
-  to certs\apex-launch-internal.cer.
+  to certs\rustydash-internal.cer.
 
   Only computers that trust that .cer accept the signature. Every other
   computer keeps showing "Unknown publisher" or SmartScreen warnings.
@@ -16,7 +16,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Subject = 'CN=apex-launch Internal Code Signing',
+    [string]$Subject = 'CN=RustyDash Internal Code Signing',
     [ValidateRange(1, 10)][int]$Years = 3,
     [string]$PfxPath,
     [switch]$Force
@@ -25,7 +25,7 @@ param(
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 $folder = Join-Path $Root 'certs'
-$cer = Join-Path $folder 'apex-launch-internal.cer'
+$cer = Join-Path $folder 'rustydash-internal.cer'
 if ((Test-Path -LiteralPath $cer) -and -not $Force) {
     throw "$cer already exists. Computers may already trust it. Use -Force to replace it with a new certificate."
 }

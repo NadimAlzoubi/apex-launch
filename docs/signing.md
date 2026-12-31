@@ -45,7 +45,7 @@ For air-gapped networks and testing. No CA and no network are involved.
 ```
 
 The private key stays in your certificate store and cannot be exported. Only
-the public `certs\apex-launch-internal.cer` is meant to be shared. Use
+the public `certs\rustydash-internal.cer` is meant to be shared. Use
 `-PfxPath` when creating the certificate if you need a backup of the key.
 
 > **Computers that do not have this `.cer` as a trust anchor will still flag
@@ -80,7 +80,7 @@ Publishers, use the `RootCATrustedCertificates` CSP:
 .\scripts\trust-internal-cert.ps1           # add -Remove to undo
 ```
 
-Then `signtool verify /pa /v apex-launch.exe` succeeds there.
+Then `signtool verify /pa /v rustydash.exe` succeeds there.
 
 ### What trusting it means
 
@@ -93,6 +93,6 @@ the certificate everywhere with the same tools and create a new one.
 ## Checking a download
 
 ```powershell
-Get-FileHash .\apex-launch.exe -Algorithm SHA256    # compare with SHA256SUMS.txt
-Get-AuthenticodeSignature .\apex-launch.exe | Format-List Status, SignerCertificate
+Get-FileHash .\rustydash.exe -Algorithm SHA256    # compare with SHA256SUMS.txt
+Get-AuthenticodeSignature .\rustydash.exe | Format-List Status, SignerCertificate
 ```

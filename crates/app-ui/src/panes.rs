@@ -201,7 +201,7 @@ impl Launcher {
         let style = Style::new(18.0, self.theme.text).font(Font::Semibold);
         self.text.write(ink, at, Side::Start, &tr("Settings"), style, 400.0, None);
 
-        let entries = settings::entries(&self.config);
+        let entries = self.setting_entries();
         let Some(page) = &mut self.settings else { return };
         page.selected = page.selected.min(entries.len() - 1);
         let content = entries.len() as f32 * SETTING_ROW + 16.0 + VERSION_ROW;
@@ -295,6 +295,8 @@ impl Launcher {
                         }
                     }
                 }
+                #[cfg(feature = "tool-download")]
+                Control::Nothing => {}
                 Control::Switch(is_on) => {
                     draw_switch(&ink, &self.theme, pos2(right, middle), *is_on);
                     right -= 36.0;

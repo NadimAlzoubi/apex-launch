@@ -1,6 +1,6 @@
 [package]
 name = "core-engine"
-description = "Search, routing, clipboard storage and indexing for apex-launch (no UI dependencies)"
+description = "Search, routing, clipboard storage and indexing for RustyDash (no UI dependencies)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -35,6 +35,7 @@ tool-disk = []
 tool-download = [
     "dep:windows",
     "dep:windows-future",
+    "windows/Data_Json",
     "windows/Web_Http",
     "windows/Web_Http_Filters",
     "windows/Web_Http_Headers",
@@ -47,7 +48,10 @@ tool-pdf = ["tool-img2pdf", "dep:lopdf", "dep:windows", "image/jpeg"]
 tool-phone = [
     "tool-img2pdf",
     "tool-qr",
+    "dep:windows",
     "image/jpeg",
+    "windows/Networking",
+    "windows/Networking_Connectivity",
     "windows-sys/Win32_Storage_Xps",
     "windows-sys/Win32_System_DataExchange",
     "windows-sys/Win32_System_Memory",

@@ -78,7 +78,7 @@ pub enum Resource {
     Font(ObjectId),
 }
 
-/// Draw over a page. `content` uses places as seen, and `Apex` as the name of
+/// Draw over a page. `content` uses places as seen, and `RustyDash` as the name of
 /// the resource.
 pub fn overlay(
     document: &mut Document,
@@ -94,7 +94,7 @@ pub fn overlay(
         Resource::Font(id) => ("Font", *id),
     };
     let mut entries: Dictionary = own(resources.get_deref(group.as_bytes(), document).ok().cloned());
-    let name = (0..).map(|n| format!("Apex{n}")).find(|n| !entries.has(n.as_bytes())).expect("endless");
+    let name = (0..).map(|n| format!("RustyDash{n}")).find(|n| !entries.has(n.as_bytes())).expect("endless");
     entries.set(name.as_bytes(), id);
     resources.set(group, entries);
 
@@ -119,7 +119,7 @@ pub fn overlay(
     }
     let matrix = view.matrix().map(|n| format!("{n:.4}")).join(" ");
     let close = "Q ".repeat(balance.clamp(0, 100) as usize + 1);
-    let drawn = format!("\n{close}\nq {matrix} cm {} Q\n", content.replace("Apex", &name));
+    let drawn = format!("\n{close}\nq {matrix} cm {} Q\n", content.replace("RustyDash", &name));
     let mut stream = |text: String| document.add_object(Stream::new(Dictionary::new(), text.into_bytes()));
     let (start, end) = (stream("q\n".into()), stream(drawn));
     parts.insert(0, start.into());
@@ -172,7 +172,7 @@ pub fn watermark(document: &mut Document, form: &Form, chosen: &[u32]) -> Result
         let (a, b) = (width * cos, width * sin);
         let (c, d) = (-width * ratio * sin, width * ratio * cos);
         let (e, f) = (x - (a + c) / 2.0, y - (b + d) / 2.0);
-        let content = format!("{a:.3} {b:.3} {c:.3} {d:.3} {e:.3} {f:.3} cm /Apex Do");
+        let content = format!("{a:.3} {b:.3} {c:.3} {d:.3} {e:.3} {f:.3} cm /RustyDash Do");
         overlay(document, page, &content, &Resource::Picture(picture))?;
     }
     Ok(())
@@ -218,7 +218,7 @@ pub fn numbers(document: &mut Document, form: &Form, chosen: &[u32]) -> Result<(
             _ => w - EDGE - width,
         };
         let y = if form.choice("edge") == 0 { EDGE - SIZE * 0.3 } else { h - EDGE - SIZE * 0.4 };
-        let content = format!("BT 0 g /Apex {SIZE} Tf {x:.2} {y:.2} Td ({text}) Tj ET");
+        let content = format!("BT 0 g /RustyDash {SIZE} Tf {x:.2} {y:.2} Td ({text}) Tj ET");
         overlay(document, page, &content, &Resource::Font(font))?;
     }
     Ok(())

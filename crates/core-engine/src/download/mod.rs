@@ -20,7 +20,7 @@
 
 mod climb;
 mod limits;
-mod net;
+pub(crate) mod net;
 mod plan;
 mod probe;
 mod run;

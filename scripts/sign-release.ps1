@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Sign and verify dist\apex-launch.exe or the installer, then refresh
+  Sign and verify dist\rustydash.exe or the installer, then refresh
   SHA256SUMS.txt.
 .DESCRIPTION
   Enterprise / CA mode, one of:
@@ -12,7 +12,7 @@
   Offline mode:
     -Internal                             certificate from create-internal-cert.ps1
 .PARAMETER Installer
-  Sign the newest dist\apex-launch-*-setup.exe instead of the program. Build it
+  Sign the newest dist\rustydash-*-setup.exe instead of the program. Build it
   after signing the program, so that it contains the signed one.
 .PARAMETER TimestampUrl
   RFC 3161 server. Optional: when it cannot be reached the signature stays
@@ -46,7 +46,7 @@ param(
 
 $File = $ExePath
 if ($Installer) {
-    $newest = Get-ChildItem -Path (Join-Path $Dist 'apex-launch-*-setup.exe') | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    $newest = Get-ChildItem -Path (Join-Path $Dist 'rustydash-*-setup.exe') | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if (-not $newest) { throw 'There is no installer in dist. Run scripts\build-installer.ps1 first.' }
     $File = $newest.FullName
 }
@@ -67,7 +67,7 @@ $imported = $null
 try {
     switch ($mode) {
         'Internal' {
-            $cer = Join-Path $Root 'certs\apex-launch-internal.cer'
+            $cer = Join-Path $Root 'certs\rustydash-internal.cer'
             if (-not (Test-Path -LiteralPath $cer)) { throw 'No internal certificate. Run scripts\create-internal-cert.ps1 first.' }
             $Thumbprint = (New-Object Security.Cryptography.X509Certificates.X509Certificate2 $cer).Thumbprint
         }
@@ -94,7 +94,7 @@ try {
     }
 
     if ($tool) {
-        $arguments = @('sign', '/fd', 'SHA256', '/d', 'apex-launch')
+        $arguments = @('sign', '/fd', 'SHA256', '/d', 'RustyDash')
         if ($mode -eq 'Csp') {
             $arguments += @('/f', $CertificateFile, '/csp', $Csp, '/kc', $KeyContainer)
         } else {
@@ -146,7 +146,7 @@ if ($trusted) {
     Write-Host 'Trust: this computer trusts the signature.'
 } elseif ($mode -eq 'Internal') {
     Write-Warning ('The signature is intact, but this computer does not trust the internal certificate. ' +
-        'Deploy certs\apex-launch-internal.cer to LocalMachine\Root (docs\signing.md). ' +
+        'Deploy certs\rustydash-internal.cer to LocalMachine\Root (docs\signing.md). ' +
         'Computers without it will keep warning about this program.')
 } else {
     throw 'Windows does not trust this signature. Check that the CA chain is installed.'

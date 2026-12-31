@@ -1,4 +1,4 @@
-//! apex-launch: an offline launcher and instant search for Windows.
+//! RustyDash: an offline launcher and instant search for Windows.
 #![windows_subsystem = "windows"]
 
 mod app;
@@ -23,6 +23,8 @@ mod settings;
 mod speed;
 mod text;
 mod theme;
+#[cfg(feature = "tool-download")]
+mod update;
 mod view;
 mod win;
 
@@ -31,13 +33,13 @@ use core_engine::toolbox::Task;
 use eframe::egui;
 
 const HELP: &str = "\
-apex-launch: offline launcher and instant search
+RustyDash: offline launcher and instant search
 
-  apex-launch                     start, or show the running instance
-  apex-launch --hidden            start in the background
-  apex-launch --quit              stop the running instance
-  apex-launch --set-startup on    start with Windows (or: off)
-  apex-launch --version";
+  rustydash                     start, or show the running instance
+  rustydash --hidden            start in the background
+  rustydash --quit              stop the running instance
+  rustydash --set-startup on    start with Windows (or: off)
+  rustydash --version";
 
 fn main() {
     std::panic::set_hook(Box::new(|info| win::log(&format!("panic: {info}"))));
@@ -46,11 +48,14 @@ fn main() {
     let show = match arguments.as_slice() {
         [] => true,
         ["--hidden"] => false,
+        // Started by the installer of an update.
+        ["--updated" | "--update-failed"] => true,
         ["--quit"] => {
             win::host::quit_running();
             return;
         }
         ["--set-startup", state @ ("on" | "off")] => {
+            win::adopt_old_folders();
             if let Err(message) = set_startup(*state == "on") {
                 exit_with(&message);
             }
@@ -60,7 +65,7 @@ fn main() {
         ["--task", task @ ..] => std::process::exit(run_task(task)),
         ["--version"] => {
             win::attach_console();
-            println!("apex-launch {}", env!("CARGO_PKG_VERSION"));
+            println!("RustyDash {}", env!("CARGO_PKG_VERSION"));
             return;
         }
         other => {
@@ -75,7 +80,17 @@ fn main() {
         }
         return;
     }
-    if let Err(message) = run(show) {
+    win::adopt_old_folders();
+    let news = match arguments.as_slice() {
+        ["--updated"] => Some(concat!("Updated to version ", env!("CARGO_PKG_VERSION"))),
+        ["--update-failed"] => Some("The update was not installed. The version you had is still there"),
+        _ => None,
+    };
+    #[cfg(feature = "tool-download")]
+    if news.is_some() {
+        update::clean_up();
+    }
+    if let Err(message) = run(show, news) {
         win::log(&message);
         win::error_box(&message);
         std::process::exit(1);
@@ -120,15 +135,16 @@ pub fn change_config(change: impl FnOnce(&mut Config)) -> Result<Config, String>
     Ok(config)
 }
 
-fn run(show: bool) -> Result<(), String> {
+fn run(show: bool, news: Option<&str>) -> Result<(), String> {
     let (config, problem) = match Config::load_or_create(&win::config_path()) {
         Ok(config) => (config, None),
         // Keep working on defaults, and say what is wrong with the file.
         Err(e) => (Config::default(), Some(format!("config.toml was ignored: {e}"))),
     };
     i18n::set_language(config.language);
+    let news = news.map(str::to_owned);
     let viewport = egui::ViewportBuilder::default()
-        .with_title("apex-launch")
+        .with_title("RustyDash")
         .with_inner_size(theme::WINDOW)
         .with_min_inner_size(theme::MIN_WINDOW)
         // Not egui's own icon; `win::set_icon` sets ours.
@@ -147,9 +163,9 @@ fn run(show: bool) -> Result<(), String> {
         ..Default::default()
     };
     eframe::run_native(
-        "apex-launch",
+        "RustyDash",
         options,
-        Box::new(move |context| Ok(Box::new(app::Launcher::new(context, config, problem, show)?))),
+        Box::new(move |context| Ok(Box::new(app::Launcher::new(context, config, problem, show, news)?))),
     )
-    .map_err(|e| format!("The window could not be created. apex-launch needs OpenGL 2.0 or later.\n\n{e}"))
+    .map_err(|e| format!("The window could not be created. RustyDash needs OpenGL 2.0 or later.\n\n{e}"))
 }

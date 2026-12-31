@@ -3,7 +3,7 @@
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $Dist = Join-Path $Root 'dist'
-$ExePath = Join-Path $Dist 'apex-launch.exe'
+$ExePath = Join-Path $Dist 'rustydash.exe'
 
 function Invoke-Native {
     # Run a program and stop the script when it fails.

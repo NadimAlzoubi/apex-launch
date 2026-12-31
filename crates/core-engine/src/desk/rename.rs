@@ -241,7 +241,7 @@ fn move_all(moves: &[(PathBuf, PathBuf)], report: &dyn Fn(usize, usize)) -> Resu
         for (index, (from, to)) in moves.iter().enumerate() {
             report(index, moves.len());
             if same(from) != same(to) && sources.contains(&same(to)) {
-                let place = from.with_file_name(format!("~apex-{}-{index}.tmp", std::process::id()));
+                let place = from.with_file_name(format!("~rustydash-{}-{index}.tmp", std::process::id()));
                 move_file(from, &place)?;
                 done.push((from.clone(), place.clone()));
                 parked.push((place, to.clone()));

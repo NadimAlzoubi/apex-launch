@@ -141,7 +141,7 @@ mod tests {
 
     #[test]
     fn lists_and_narrows() {
-        let root = std::env::temp_dir().join(format!("apex-browse-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("rustydash-browse-{}", std::process::id()));
         std::fs::create_dir_all(root.join("Reports")).unwrap();
         for file in ["report.txt", "a-report.txt", "other.txt"] {
             std::fs::write(root.join(file), "").unwrap();

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Test, lint and build dist\apex-launch.exe.
+  Test, lint and build dist\rustydash.exe.
 .PARAMETER Offline
   Forbid all network access. Needs vendored crates (scripts\vendor-deps.ps1)
   or a filled Cargo cache.
@@ -48,7 +48,7 @@ try {
     # Replace machine-specific folders in the binary, so that it neither leaks
     # them nor differs between build machines.
     $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
-    $flags = @("--remap-path-prefix=$Root=/apex-launch", "--remap-path-prefix=$cargoHome=/cargo")
+    $flags = @("--remap-path-prefix=$Root=/rustydash", "--remap-path-prefix=$cargoHome=/cargo")
     $quoted = ($flags | ForEach-Object { "'$_'" }) -join ', '
     New-Item -ItemType Directory -Force -Path (Join-Path $Root 'target') | Out-Null
     $flagsFile = Join-Path $Root 'target\release-flags.toml'
@@ -63,10 +63,10 @@ try {
     Invoke-Native cargo (@('build', '--release', '-p', 'app-ui', '--config', $flagsFile) + $choice + $network)
 
     New-Item -ItemType Directory -Force -Path $Dist | Out-Null
-    Copy-Item -LiteralPath (Join-Path $Root "target\$target\release\apex-launch.exe") -Destination $ExePath -Force
+    Copy-Item -LiteralPath (Join-Path $Root "target\$target\release\rustydash.exe") -Destination $ExePath -Force
 
     $info = @(
-        "apex-launch $((Get-Item $ExePath).VersionInfo.ProductVersion)"
+        "RustyDash $((Get-Item $ExePath).VersionInfo.ProductVersion)"
         "target:         $target"
         "optional tools: $(if ($choice) { if ($wanted) { $wanted -join ', ' } else { 'none' } } else { 'all' })"
         "rustc:          $(rustc --version)"

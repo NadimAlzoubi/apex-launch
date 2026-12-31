@@ -15,6 +15,7 @@ use super::probe::Identity;
 use crate::desk::free_name;
 use crate::{hash, os};
 
+/// With the first name of the program, so that older records stay readable.
 const MAGIC: &[u8] = b"apex-download-1\n";
 const EXTENSION: &str = "download";
 

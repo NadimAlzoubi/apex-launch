@@ -297,7 +297,7 @@ mod tests {
     #[test]
     fn schema_survives_reopening() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("nested/apex.db");
+        let path = dir.path().join("nested/rustydash.db");
         Store::open(&path).unwrap().add_clip("kept", 10).unwrap();
         let store = Store::open(&path).unwrap();
         assert_eq!(texts(&store, ""), ["kept"]);

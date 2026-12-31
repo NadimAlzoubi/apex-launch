@@ -1,11 +1,18 @@
 //! The page that connects a phone: a QR code, files and text in both
 //! directions. The server behind it is `core_engine::phone`.
 
+use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use core_engine::desk::name_of;
-use core_engine::phone::{Phone, Received, addresses};
+use core_engine::filters::{self, Kind};
+use core_engine::keyboard;
+use core_engine::phone::{Device, Host, Network, Phone, Received, Trust, addresses};
+#[cfg(feature = "tool-download")]
+use core_engine::phone::{Loading, Order, Progress};
 use core_engine::toolbox::Task;
 use eframe::egui::{self, Key, Modifiers, Rect, Sense, Ui, pos2, vec2};
 
@@ -16,81 +23,208 @@ use crate::edit::Edit;
 use crate::i18n::{self, tr};
 use crate::ink::{Ink, Side, Symbol};
 use crate::panes::draw_switch;
+use crate::search::Shared;
 use crate::text::{Font, Style, sanitize};
 use crate::theme;
 use crate::view::{Look, draw_picture, draw_scrollbar, text_field, wheel_over};
 use crate::win::host::Event;
-use crate::win::{clipboard, shell};
+use crate::win::{self, clipboard, shell};
 
 const ROW: f32 = 34.0;
 const CODE: f32 = 236.0;
+/// As many as anybody scrolls through on a phone.
+const MOST_FOUND: usize = 60;
+const FILES: [Kind; 8] = [
+    Kind::Pdf,
+    Kind::Document,
+    Kind::Code,
+    Kind::Image,
+    Kind::Audio,
+    Kind::Video,
+    Kind::Archive,
+    Kind::Other,
+];
+
+/// What phones may use of this program.
+struct Program {
+    shared: Arc<Shared>,
+    #[cfg(feature = "tool-download")]
+    downloads: Arc<crate::downloads::Downloads>,
+    changed: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Host for Program {
+    fn changed(&self) {
+        (self.changed)();
+    }
+
+    fn may_search(&self) -> bool {
+        self.shared.phone_search.load(Ordering::Relaxed)
+    }
+
+    fn find(&self, text: &str) -> Vec<PathBuf> {
+        let search = |text: &str| -> Vec<PathBuf> {
+            let (mut filter, words) = filters::parse(text);
+            if filter.is_empty() {
+                filter.kinds = FILES.into();
+            }
+            let index = self.shared.indexer.index().read();
+            let hits = index.search(&words, &filter, MOST_FOUND, &HashMap::new());
+            let files = hits.into_iter().filter(|h| !matches!(h.kind, Kind::App | Kind::Folder));
+            files.map(|h| h.path.into()).collect()
+        };
+        let found = search(text);
+        if !found.is_empty() {
+            return found;
+        }
+        // Typed with the wrong keyboard, as in the window.
+        let (kinds, words) = match text.split_once(": ") {
+            Some((kind, words)) => (format!("{kind}: "), words),
+            None => (String::new(), text),
+        };
+        let others = keyboard::other_layout(words).into_iter();
+        others.map(|words| search(&(kinds.clone() + &words))).find(|f| !f.is_empty()).unwrap_or_default()
+    }
+
+    #[cfg(feature = "tool-download")]
+    fn has_downloads(&self) -> bool {
+        true
+    }
+
+    #[cfg(feature = "tool-download")]
+    fn downloads(&self) -> Option<Vec<Loading>> {
+        use core_engine::download::{State, title};
+        self.downloads.engine();
+        let views = self.downloads.views().into_iter().map(|view| Loading {
+            id: view.id,
+            name: title(&view),
+            progress: match &view.state {
+                State::Paused | State::Cancelled => Progress::Paused,
+                State::Finished => Progress::Finished,
+                State::Failed(error) => Progress::Failed(error.to_string()),
+                _ => Progress::Active,
+            },
+            done: view.done,
+            size: view.size,
+            speed: view.speed,
+        });
+        Some(views.collect())
+    }
+
+    #[cfg(feature = "tool-download")]
+    fn download(&self, order: Order) -> Result<(), String> {
+        match order {
+            Order::Start(url) => self.downloads.start(url, None).map(|_| ()),
+            Order::Pause(id) => {
+                self.downloads.engine().pause(id);
+                Ok(())
+            }
+            Order::Resume(id) => {
+                self.downloads.engine().resume(id);
+                Ok(())
+            }
+        }
+    }
+}
+
+fn trust() -> Trust {
+    Trust::new(win::data_dir().join("phones.toml"))
+}
 
 pub struct Link {
-    /// Or why there is none.
-    server: Result<Phone, String>,
+    server: Option<Arc<Phone>>,
+    /// Why there is no code.
+    trouble: Option<String>,
+    /// Where the code leads to.
+    network: Option<Network>,
     places: Vec<(Ipv4Addr, String)>,
     files: Vec<PathBuf>,
     text: Edit,
     /// Text of several lines, which the field cannot show.
     whole: Option<String>,
-    /// How much of what arrived has been announced.
-    announced: usize,
     /// The phone showed the screen when we last looked.
     was_watched: bool,
     scroll: f32,
 }
 
 impl Launcher {
+    /// At the start of the program: phones that are trusted may come at any time.
+    pub(crate) fn wait_for_phones(&mut self, ctx: &egui::Context) {
+        if trust().is_used()
+            && let Err(e) = self.prepare_phones(ctx)
+        {
+            win::log(&e);
+        }
+    }
+
+    fn prepare_phones(&mut self, ctx: &egui::Context) -> Result<Arc<Phone>, String> {
+        if let Some(phones) = &self.phones {
+            return Ok(phones.clone());
+        }
+        let inbox = shell::downloads().ok_or("The Downloads folder was not found")?.join("RustyDash");
+        let (reports, wake) = (self.reports.clone(), ctx.clone());
+        let program = Program {
+            shared: self.shared.clone(),
+            #[cfg(feature = "tool-download")]
+            downloads: self.downloads.clone(),
+            changed: Box::new(move || {
+                let _ = reports.send(Event::PhoneNews);
+                wake.request_repaint();
+            }),
+        };
+        let phones = Arc::new(Phone::new(inbox, i18n::is_arabic(), trust(), Box::new(program))?);
+        self.phones = Some(phones.clone());
+        Ok(phones)
+    }
+
     pub(crate) fn open_phone(&mut self, ctx: &egui::Context, files: Vec<PathBuf>) {
         self.menu = None;
         if self.phone.is_none() {
-            let places = addresses();
-            let server = self.serve_phone(ctx, places.first().map(|p| p.0));
-            let (files, text) = (Vec::new(), Edit::default());
             self.phone = Some(Link {
-                server,
-                places,
-                files,
-                text,
+                server: None,
+                trouble: None,
+                network: None,
+                places: Vec::new(),
+                files: Vec::new(),
+                text: Edit::default(),
                 whole: None,
-                announced: 0,
                 was_watched: false,
                 scroll: 0.0,
             });
+            self.serve_phone(ctx, None);
         }
         self.offer_files(files);
     }
 
     pub(crate) fn open_remote(&mut self, ctx: &egui::Context) {
         self.open_phone(ctx, Vec::new());
-        if let Some(Link { server: Ok(server), .. }) = &mut self.phone {
+        if let Some(Link { server: Some(server), .. }) = &self.phone {
             server.set_remote(true);
         }
     }
 
-    fn serve_phone(&self, ctx: &egui::Context, address: Option<Ipv4Addr>) -> Result<Phone, String> {
-        let address = address.ok_or("This computer is not connected to a network")?;
-        let inbox = shell::downloads().ok_or("The Downloads folder was not found")?.join("apex-launch");
-        let (reports, wake) = (self.reports.clone(), ctx.clone());
-        Phone::start(address, inbox, i18n::is_arabic(), move || {
-            let _ = reports.send(Event::PhoneNews);
-            wake.request_repaint();
-        })
-    }
-
-    /// Serve again, for another network or after a pause.
-    fn restart_phone(&mut self, ctx: &egui::Context, address: Option<Ipv4Addr>) {
+    /// Make a code, also a new one for another network or after a pause.
+    fn serve_phone(&mut self, ctx: &egui::Context, address: Option<Ipv4Addr>) {
         let places = addresses();
-        let server = self.serve_phone(ctx, address.or(places.first().map(|p| p.0)));
-        if let Some(link) = &mut self.phone {
-            let was_remote = link.server.as_ref().is_ok_and(Phone::is_remote);
-            (link.server, link.places, link.announced) = (server, places, 0);
-            link.was_watched = false;
-            if let Ok(server) = &mut link.server {
-                server.set_remote(was_remote);
-            }
-            link.share();
+        let address = address.or(places.first().map(|p| p.0));
+        let server = self.prepare_phones(ctx);
+        let Some(link) = &mut self.phone else { return };
+        link.places = places;
+        link.was_watched = false;
+        link.network = None;
+        let opened = server.and_then(|server| {
+            let address = address.ok_or("This computer is not connected to a network")?;
+            let was_remote = server.is_remote();
+            server.open(address)?;
+            server.set_remote(was_remote);
+            link.network = server.trust().network(address);
+            Ok(server)
+        });
+        match opened {
+            Ok(server) => (link.server, link.trouble) = (Some(server), None),
+            Err(why) => link.trouble = Some(why),
         }
+        link.share();
     }
 
     pub(crate) fn offer_files(&mut self, files: Vec<PathBuf>) {
@@ -110,20 +244,19 @@ impl Launcher {
     }
 
     pub(crate) fn phone_news(&mut self, ctx: &egui::Context) {
-        let Some(Link { server: Ok(server), announced, was_watched, .. }) = &mut self.phone else { return };
-        let is_watched = server.is_watched();
-        if std::mem::replace(was_watched, is_watched) != is_watched && is_watched {
-            // Our window would cover what the phone wants to see.
-            self.host.inform("The phone shows this screen now. Open apex-launch to end it");
-            if self.visible {
-                self.hide(ctx);
+        let Some(server) = self.phones.clone() else { return };
+        if let Some(link) = &mut self.phone {
+            let is_watched = server.is_watched();
+            if std::mem::replace(&mut link.was_watched, is_watched) != is_watched && is_watched {
+                // Our window would cover what the phone wants to see.
+                self.host.inform(&tr("The phone shows this screen now. Open RustyDash to end it"));
+                if self.visible {
+                    self.hide(ctx);
+                }
+                return;
             }
-            return;
         }
-        let received = server.received();
-        let news = received.get(*announced..).unwrap_or_default().last().cloned();
-        *announced = received.len();
-        match news {
+        match server.take_news() {
             Some(Received::File(path)) => self.tell(format!("Received {}", name_of(&path))),
             Some(Received::Text(_)) => self.tell("Text from the phone has arrived".into()),
             None => {}
@@ -142,8 +275,8 @@ impl Launcher {
         let Some(link) = &mut self.phone else { return };
         match key {
             Key::Escape if !repeat => self.phone = None,
-            Key::Enter if !repeat && !matches!(&link.server, Ok(s) if !s.is_over()) => {
-                self.restart_phone(ctx, None);
+            Key::Enter if !repeat && !matches!(&link.server, Some(s) if s.code().is_some()) => {
+                self.serve_phone(ctx, None);
             }
             Key::O if modifiers.ctrl && !repeat => self.choose_files(ctx, Purpose::Phone),
             Key::V if modifiers.ctrl => {
@@ -198,7 +331,7 @@ impl Launcher {
             self.choose_files(ui.ctx(), Purpose::Phone);
         }
         if let Some(address) = restart {
-            self.restart_phone(ui.ctx(), address);
+            self.serve_phone(ui.ctx(), address);
         }
         if firewall {
             self.offer_task(ui.ctx(), Task::OpenFirewall);
@@ -225,7 +358,7 @@ impl Launcher {
         let place =
             Rect::from_min_size(pos2(column.center().x - side / 2.0, column.top() + 16.0), vec2(side, side));
         let mut y = place.bottom() + 20.0;
-        let running = link.server.as_ref().ok().filter(|s| !s.is_over());
+        let running = link.server.as_ref().and_then(|s| Some((s, s.code()?)));
         let scale = ink.painter.pixels_per_point();
         let lines = |this: &mut Self, text: &str, style: Style, y: &mut f32| {
             for line in this.text.wrap(&sanitize(&tr(text)), style, scale, column.width() - 32.0, 3) {
@@ -234,10 +367,9 @@ impl Launcher {
                 *y += 19.0;
             }
         };
-        let Some(server) = running else {
+        let Some((server, code)) = running else {
             ink.frame(place, 8, self.theme.hover, self.theme.key_border);
-            let why =
-                link.server.as_ref().err().map_or("Closed after 15 minutes without a phone", String::as_str);
+            let why = link.trouble.as_deref().unwrap_or("Closed after 15 minutes without a phone");
             let mut middle = place.center().y - 24.0;
             lines(self, why, Style::new(13.0, self.theme.muted), &mut middle);
             let (_, clicked) = self.button(
@@ -253,7 +385,7 @@ impl Launcher {
             }
             return;
         };
-        draw_picture(&ink.painter, ink.rect(place), &server.picture);
+        draw_picture(&ink.painter, ink.rect(place), &code.picture);
         if server.is_watched() {
             let style = Style::new(14.0, self.theme.good).font(Font::Semibold);
             lines(self, "The phone shows this screen", style, &mut y);
@@ -287,7 +419,7 @@ impl Launcher {
                     break;
                 }
                 let hit = ink.interact(ui, row, ui.scope_id().with(("place", index)), Sense::click());
-                let is_current = *address == server.address;
+                let is_current = *address == code.address;
                 if is_current {
                     ink.fill(row, 6, self.theme.selected);
                 } else if hit.hovered() {
@@ -334,28 +466,24 @@ impl Launcher {
         };
         let row_at = |y: f32| Rect::from_min_size(pos2(area.left() + 8.0, y), vec2(area.width() - 16.0, ROW));
 
-        if let Ok(server) = &mut link.server {
-            let row = Rect::from_min_size(pos2(area.left() + 8.0, y), vec2(area.width() - 16.0, 44.0));
-            let id = ui.scope_id().with("remote");
-            let hit = ink.interact(ui, row.intersect(area), id, Sense::click());
+        if let Some(server) = link.server.clone() {
+            let row_at =
+                |y: f32| Rect::from_min_size(pos2(area.left() + 8.0, y), vec2(area.width() - 16.0, 44.0));
             let is_on = server.is_remote();
-            if is_on {
-                ink.fill(row, 9, self.theme.selected);
-            } else if hit.hovered() {
-                ink.fill(row, 9, self.theme.hover);
-            }
-            if hit.hovered() {
-                self.tip = Some("The phone sees every window and can tap and type");
-            }
-            let at = pos2(row.left() + 14.0, row.center().y);
-            let style = Style::new(14.0, self.theme.text);
             let label = tr("See and control this PC from the phone");
-            self.text.write(ink, at, Side::Start, &label, style, row.width() - 80.0, None);
-            draw_switch(ink, &self.theme, pos2(row.right() - 12.0, row.center().y), is_on);
-            if hit.clicked() {
+            let tip = "The phone sees every window and can tap and type";
+            if self.switch_row(ui, ink, (area, row_at(y)), &label, tip, is_on) {
                 server.set_remote(!is_on);
             }
-            y += 56.0;
+            y += 46.0;
+            let is_on = self.config.phone_search;
+            let label = tr("Find files of this PC from the phone");
+            let tip = "The phone can find, play and copy indexed files, but not change them";
+            if self.switch_row(ui, ink, (area, row_at(y)), &label, tip, is_on) {
+                self.save_settings(ui.ctx(), |config| config.phone_search = !is_on);
+            }
+            y += 46.0;
+            y = self.draw_trust(ui, ink, area, y, &server, link.network.as_ref()) + 14.0;
         }
         heading(self, &mut y, "Text for the phone");
         let field = Rect::from_min_size(pos2(left, y), vec2(width, 32.0));
@@ -399,7 +527,7 @@ impl Launcher {
         y += 14.0;
 
         heading(self, &mut y, "From the phone");
-        let received = link.server.as_ref().map(Phone::received).unwrap_or_default();
+        let received = link.server.as_ref().map(|s| s.received()).unwrap_or_default();
         if received.is_empty() {
             note(self, &mut y, "Photos, scans, files and text arrive here");
         }
@@ -431,7 +559,7 @@ impl Launcher {
                 chosen = Some(item);
             }
         }
-        if let Ok(server) = &link.server
+        if let Some(server) = &link.server
             && chosen.is_none()
             && server.received().iter().any(|r| matches!(r, Received::File(_)))
         {
@@ -448,13 +576,119 @@ impl Launcher {
         draw_scrollbar(frame, area, link.scroll, content, self.theme.key_border);
         chosen
     }
+
+    /// A line with a switch; true when it was clicked.
+    fn switch_row(
+        &mut self,
+        ui: &Ui,
+        ink: &Ink,
+        (area, row): (Rect, Rect),
+        label: &str,
+        tip: &'static str,
+        is_on: bool,
+    ) -> bool {
+        let hit = ink.interact(ui, row.intersect(area), ui.scope_id().with(tip), Sense::click());
+        if is_on {
+            ink.fill(row, 9, self.theme.selected);
+        } else if hit.hovered() {
+            ink.fill(row, 9, self.theme.hover);
+        }
+        if hit.hovered() {
+            self.tip = Some(tip);
+        }
+        let at = pos2(row.left() + 14.0, row.center().y);
+        let style = Style::new(14.0, self.theme.text);
+        self.text.write(ink, at, Side::Start, label, style, row.width() - 80.0, None);
+        draw_switch(ink, &self.theme, pos2(row.right() - 12.0, row.center().y), is_on);
+        hit.clicked()
+    }
+
+    /// Trusted phones; returns where the next thing goes.
+    fn draw_trust(
+        &mut self,
+        ui: &Ui,
+        ink: &Ink,
+        area: Rect,
+        mut y: f32,
+        server: &Phone,
+        network: Option<&Network>,
+    ) -> f32 {
+        let row_at = |y: f32, height: f32| {
+            Rect::from_min_size(pos2(area.left() + 8.0, y), vec2(area.width() - 16.0, height))
+        };
+        let phones = server.trust().phones();
+        let mut result = Ok(());
+        let mut note = None;
+        if let Some(network) = network {
+            let is_on = server.trust().allows(network);
+            let label = format!("Trusted phones in “{}”", sanitize(&network.name));
+            let tip = "A phone opens this page from an icon, without a code, while this PC is on";
+            if self.switch_row(ui, ink, (area, row_at(y, 44.0)), &tr(&label), tip, is_on) {
+                result = server.set_allowed(network, !is_on);
+            }
+            y += 46.0;
+            note = match server.trouble() {
+                Some(why) if is_on => Some(why),
+                _ if is_on && phones.is_empty() => {
+                    Some("Scan the code, then tap “Trust this phone” there".into())
+                }
+                _ => None,
+            };
+        }
+        if let Some(note) = note {
+            let style = Style::new(13.0, self.theme.muted);
+            let at = pos2(area.left() + 22.0, y + 12.0);
+            self.text.write(ink, at, Side::Start, &tr(&note), style, area.width() - 44.0, None);
+            y += 28.0;
+        }
+        for (index, phone) in phones.iter().enumerate() {
+            let row = row_at(y, ROW);
+            y += ROW;
+            if row.intersects(area) && self.draw_device(ui, ink, (area, row), phone, 20_000 + index) {
+                result = server.distrust(phone);
+            }
+        }
+        if let Err(why) = result {
+            self.set_notice(why);
+        }
+        y
+    }
+
+    /// True when it is no longer trusted.
+    fn draw_device(
+        &mut self,
+        ui: &Ui,
+        ink: &Ink,
+        (area, row): (Rect, Rect),
+        phone: &Device,
+        index: usize,
+    ) -> bool {
+        let at = pos2(row.left() + 14.0, row.center().y);
+        let style = Style::new(14.0, self.theme.text);
+        let width =
+            self.text.write(ink, at, Side::Start, &sanitize(&phone.name), style, row.width() * 0.5, None);
+        let used = tr(&format!("Last used {}", phone.seen)).into_owned();
+        let style = Style::new(12.0, self.theme.muted);
+        let at = pos2(at.x + width + 12.0, at.y);
+        self.text.write(ink, at, Side::Start, &used, style, row.right() - 40.0 - at.x, None);
+        let at = pos2(row.right() - 18.0, row.center().y);
+        area.contains(at) && self.row_button(ui, ink, at, Symbol::Cross, "No longer trust this phone", index)
+    }
 }
 
 impl Link {
     fn share(&self) {
-        if let Ok(server) = &self.server {
+        if let Some(server) = &self.server {
             server.offer(self.files.clone());
             server.set_text(self.whole.as_deref().unwrap_or(self.text.text()));
+        }
+    }
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        if let Some(server) = &self.server {
+            server.close();
         }
     }
 }

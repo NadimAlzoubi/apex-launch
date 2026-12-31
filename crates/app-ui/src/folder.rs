@@ -435,7 +435,7 @@ mod tests {
 
     #[test]
     fn recent_folders_and_settings() {
-        let file = std::env::temp_dir().join(format!("apex-recent-{}", std::process::id()));
+        let file = std::env::temp_dir().join(format!("rustydash-recent-{}", std::process::id()));
         let tab = || FolderTab::new(file.clone(), || {});
         let mut first = tab();
         assert!(first.recent().is_empty() && !first.choose("reports"));

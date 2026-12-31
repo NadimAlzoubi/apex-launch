@@ -158,7 +158,8 @@ pub fn sign(document: &mut Document, form: &Form) -> Result<(), String> {
         }
         let (page_w, page_h) = View::of(document, page).size();
         let [x, y, width, height] = placement(spot, part, h as f32 / w as f32, page_w, page_h);
-        let content = format!("{width:.3} 0 0 {height:.3} {x:.3} {:.3} cm /Apex Do", page_h - y - height);
+        let content =
+            format!("{width:.3} 0 0 {height:.3} {x:.3} {:.3} cm /RustyDash Do", page_h - y - height);
         overlay(document, page, &content, &Resource::Picture(object))?;
     }
     Ok(())

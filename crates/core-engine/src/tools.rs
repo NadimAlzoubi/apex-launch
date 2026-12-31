@@ -321,7 +321,7 @@ mod tests {
 
     /// A made-up Windows folder, so the test does not depend on this PC.
     fn index(test: &str) -> (Index, PathBuf) {
-        let root = std::env::temp_dir().join(format!("apex-tools-{test}-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("rustydash-tools-{test}-{}", std::process::id()));
         let system = root.join("System32");
         std::fs::create_dir_all(&system).unwrap();
         for file in

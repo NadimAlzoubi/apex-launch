@@ -31,6 +31,14 @@ impl Sha256 {
     }
 }
 
+/// The SHA-256 of something short, as text.
+#[cfg(feature = "tool-phone")]
+pub fn hex_of(data: &[u8]) -> Option<String> {
+    let mut hash = Sha256::new()?;
+    let digest = if hash.add(data) { hash.finish()? } else { return None };
+    Some(digest.iter().map(|b| format!("{b:02x}")).collect())
+}
+
 impl Drop for Sha256 {
     fn drop(&mut self) {
         // SAFETY: owned and valid by construction.

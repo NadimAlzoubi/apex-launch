@@ -1,4 +1,4 @@
-//! `%APPDATA%\apex-launch\config.toml`.
+//! `%APPDATA%\RustyDash\config.toml`.
 
 use std::path::{Path, PathBuf};
 
@@ -21,6 +21,7 @@ pub struct Config {
     pub preview: bool,
     pub speed_bar: bool,
     pub download_connections: Connections,
+    pub phone_search: bool,
     pub search_history: bool,
     pub appearance: Appearance,
     pub index: IndexConfig,
@@ -122,6 +123,7 @@ impl Default for Config {
             language: Language::System,
             preview: true,
             speed_bar: true,
+            phone_search: false,
             download_connections: Connections::Auto,
             search_history: true,
             appearance: Appearance::default(),
@@ -412,7 +414,7 @@ mod tests {
         assert_eq!(edited(old, &Config::parse(old).unwrap()).unwrap(), old);
     }
 
-    /// installer/apex-launch.iss replaces these lines in a new file.
+    /// installer/rustydash.iss replaces these lines in a new file.
     #[test]
     fn the_installer_finds_its_lines() {
         assert_eq!(DEFAULT_TOML.matches("hotkey = \"Alt+Space\"").count(), 1);

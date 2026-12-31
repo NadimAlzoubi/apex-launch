@@ -2,68 +2,103 @@
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use super::http::{self, Request, answer, json};
-use super::{Received, Shared};
+use super::{Order, Progress, Received, Shared};
 use crate::desk::{free_name, free_place, mark_as_foreign, name_of, safe_name};
 use crate::toolbox::img2pdf::{self, Paper};
 
 const PAGE: &str = include_str!("page.html");
+const ICON: &[u8] = include_bytes!("icon.png");
 const MOST_CONNECTIONS: usize = 24;
 const LONGEST_TEXT: u64 = 1024 * 1024;
+const LONGEST_ADDRESS: u64 = 16 * 1024;
 const LARGEST_SCAN: u64 = 40 * 1024 * 1024;
 const MOST_SCANNED: usize = 300;
 /// Phones pause while the screen is off.
 const PATIENCE: Duration = Duration::from_secs(45);
+/// Windows goes to sleep in the middle of a film unless it hears from us.
+const STAY_AWAKE: Duration = Duration::from_secs(20);
 
-pub fn listen(listener: &TcpListener, shared: &Arc<Shared>) {
+/// One request, and by which way it came in.
+struct Visit<'a> {
+    shared: &'a Arc<Shared>,
+    /// Of the door.
+    stopped: &'a AtomicBool,
+    is_trusted: bool,
+    /// The address of this PC that the phone used.
+    address: Ipv4Addr,
+    secret: String,
+}
+
+impl Visit<'_> {
+    fn is_allowed(&self) -> bool {
+        let shared = self.shared;
+        if self.stopped.load(Ordering::Relaxed) {
+            return false;
+        }
+        if self.is_trusted {
+            return shared.open_at.lock().contains(&self.address) && shared.trust.admits(&self.secret);
+        }
+        shared.session.lock().as_ref().is_some_and(|s| is_same(&self.secret, &s.code.secret))
+    }
+
+    fn touch(&self) {
+        let now = Instant::now();
+        if !self.is_trusted
+            && let Some(session) = &mut *self.shared.session.lock()
+        {
+            session.used = now;
+        }
+        let was_gone = self.shared.seen.lock().replace(now).is_none_or(|t| t.elapsed() > super::GONE_AFTER);
+        if was_gone {
+            self.shared.host.changed();
+        }
+    }
+}
+
+pub fn listen(listener: &TcpListener, shared: &Arc<Shared>, stopped: &Arc<AtomicBool>, is_trusted: bool) {
     for connection in listener.incoming() {
-        if shared.stopped.load(Ordering::Relaxed) {
+        if stopped.load(Ordering::Relaxed) {
             break;
         }
         let Ok(mut stream) = connection else {
             std::thread::sleep(Duration::from_millis(50));
             continue;
         };
+        let Ok(SocketAddr::V4(place)) = stream.local_addr() else { continue };
+        let address = *place.ip();
+        // This door is at every address, also at those of other networks.
+        if is_trusted && !shared.open_at.lock().contains(&address) {
+            continue;
+        }
         if shared.connections.fetch_add(1, Ordering::Relaxed) >= MOST_CONNECTIONS {
             shared.connections.fetch_sub(1, Ordering::Relaxed);
             continue;
         }
-        let shared = shared.clone();
+        let (shared, stopped) = (shared.clone(), stopped.clone());
         std::thread::spawn(move || {
             let _ = stream.set_read_timeout(Some(PATIENCE));
             let _ = stream.set_write_timeout(Some(PATIENCE));
             if let Some(request) = Request::read(&mut stream) {
-                handle(&mut stream, request, &shared);
+                let mut visit =
+                    Visit { shared: &shared, stopped: &stopped, is_trusted, address, secret: String::new() };
+                handle(&mut stream, request, &mut visit);
             }
             shared.connections.fetch_sub(1, Ordering::Relaxed);
         });
     }
-    let _ = std::fs::remove_dir_all(scan_folder(shared));
-}
-
-/// Pages wait here until all of them have arrived.
-fn scan_folder(shared: &Shared) -> PathBuf {
-    std::env::temp_dir().join(format!("apex-launch-scan-{}", shared.token))
 }
 
 impl Shared {
-    fn touch(&self) {
-        let was_gone =
-            self.seen.lock().replace(Instant::now()).is_none_or(|t| t.elapsed() > super::GONE_AFTER);
-        if was_gone {
-            (self.changed)();
-        }
-    }
-
     fn receive(&self, item: Received) {
         self.received.lock().push(item);
-        (self.changed)();
+        self.host.changed();
     }
 }
 
@@ -72,56 +107,202 @@ fn is_same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (a, b)| d | (a ^ b)) == 0
 }
 
-fn handle(stream: &mut TcpStream, mut request: Request, shared: &Shared) {
+fn handle(stream: &mut TcpStream, mut request: Request, visit: &mut Visit) {
     let mut parts = request.path.trim_start_matches('/').splitn(2, '/');
-    let (token, route) = (parts.next().unwrap_or_default(), parts.next().map(str::to_owned));
-    let Some(route) = route.filter(|_| is_same(token, &shared.token)) else {
+    let (secret, route) = (parts.next().unwrap_or_default(), parts.next().map(str::to_owned));
+    secret.clone_into(&mut visit.secret);
+    let Some(route) = route.filter(|_| visit.is_allowed()) else {
         return answer(stream, "404 Not Found", "text/plain", b"");
     };
-    shared.touch();
+    visit.touch();
+    let shared = visit.shared;
     const JSON: &str = "application/json";
+    let done = |result: Result<(), String>| result.map(|()| "{}".to_owned());
     let result = match (&*request.method, &*route) {
-        ("GET", "live") => return show_screen(stream, request, shared),
+        ("GET", "live") => return show_screen(stream, request, visit),
         ("GET", "" | "screen") => {
-            let language = if shared.arabic { "ar" } else { "en" };
+            let is_arabic = shared.arabic.load(Ordering::Relaxed);
             let page = if route.is_empty() { PAGE } else { crate::remote::PAGE };
             let page = page
-                .replace("{{lang}}", language)
-                .replace("{{dir}}", if shared.arabic { "rtl" } else { "ltr" });
+                .replace("{{lang}}", if is_arabic { "ar" } else { "en" })
+                .replace("{{dir}}", if is_arabic { "rtl" } else { "ltr" });
             return answer(stream, "200 OK", "text/html; charset=utf-8", page.as_bytes());
         }
-        ("GET", "state") => return answer(stream, "200 OK", JSON, state(shared).as_bytes()),
-        ("GET", route) if route.starts_with("file/") => return send_file(stream, &request, route, shared),
-        ("POST", "file") => receive_file(stream, &mut request, shared),
-        ("POST", "text") => receive_text(stream, &mut request, shared),
-        ("POST", "scan") => receive_scan(stream, &mut request, shared),
-        ("POST", "pdf") => make_pdf(&request, shared),
+        ("GET", "icon.png") => return answer(stream, "200 OK", "image/png", ICON),
+        ("GET", "state") => Ok(state(visit)),
+        ("GET", "find") => find(&request, shared),
+        ("GET", "downloads") => downloads(shared),
+        ("GET", route) if route.starts_with("file/") => {
+            // By number, so that no path ever comes from the phone.
+            let path = number_in(route).and_then(|n| shared.offered.lock().get(n as usize).cloned());
+            return send_file(stream, &request, path, None, visit);
+        }
+        ("GET", route) if route.starts_with("found/") || route.starts_with("watch/") => {
+            let path = number_in(route).filter(|_| shared.host.may_search());
+            let path = path.and_then(|n| shared.found.lock().path(n));
+            let kind = path.as_deref().and_then(media_type).filter(|_| route.starts_with("watch/"));
+            let path = path.filter(|_| kind.is_some() || route.starts_with("found/"));
+            return send_file(stream, &request, path, kind, visit);
+        }
+        ("POST", "trust") => trust(&request, visit),
+        ("POST", "download") => done(order_download(stream, &mut request, visit)),
+        ("POST", "file") => done(receive_file(stream, &mut request, visit)),
+        ("POST", "text") => done(receive_text(stream, &mut request, visit)),
+        ("POST", "scan") => done(receive_scan(stream, &mut request, visit)),
+        ("POST", "pdf") => done(make_pdf(&request, shared)),
         _ => return answer(stream, "404 Not Found", "text/plain", b""),
     };
     match result {
-        Ok(()) => answer(stream, "200 OK", JSON, b"{}"),
+        Ok(text) => answer(stream, "200 OK", JSON, text.as_bytes()),
         Err(why) => answer(stream, "400 Bad Request", "text/plain; charset=utf-8", why.as_bytes()),
     }
 }
 
-fn show_screen(stream: &mut TcpStream, request: Request, shared: &Shared) {
+/// The number in `found/12/name`.
+fn number_in(route: &str) -> Option<u64> {
+    route.split('/').nth(1)?.parse().ok()
+}
+
+/// Make this phone a trusted one, and tell where it finds the page from now on.
+fn trust(request: &Request, visit: &Visit) -> Result<String, String> {
+    let shared = visit.shared;
+    if !may_be_trusted(visit) {
+        return Err("Switch on trusted phones on the computer first".into());
+    }
+    let secret = shared.trust.add(&request.parameter("name").unwrap_or_default())?;
+    shared.update_door(shared);
+    let port = shared.door.lock().as_ref().map(|d| d.place.port());
+    let Some(port) = port.filter(|_| shared.open_at.lock().contains(&visit.address)) else {
+        shared.trust.take_back(&secret)?;
+        let why = shared.trouble.lock().clone();
+        return Err(why.unwrap_or_else(|| "The connection could not be opened".into()));
+    };
+    shared.host.changed();
+    // The phone tries which of them it understands.
+    let mut places = Vec::new();
+    places.extend(super::trust::local_name().map(|name| format!("http://{name}:{port}")));
+    places.push(format!("http://{}:{port}", visit.address));
+    let places: Vec<String> = places.iter().map(|p| json(p)).collect();
+    Ok(format!("{{\"path\":{},\"places\":[{}]}}", json(&format!("/{secret}/")), places.join(",")))
+}
+
+fn may_be_trusted(visit: &Visit) -> bool {
+    let trust = &visit.shared.trust;
+    !visit.is_trusted
+        && trust.has_networks()
+        && trust.network(visit.address).is_some_and(|n| trust.allows(&n))
+}
+
+fn find(request: &Request, shared: &Shared) -> Result<String, String> {
+    if !shared.host.may_search() {
+        return Err("Search is switched off on the computer".into());
+    }
+    let text = request.parameter("q").unwrap_or_default();
+    let mut found = Vec::new();
+    for path in shared.host.find(&text) {
+        // The index may be a moment behind.
+        let Some(size) = std::fs::metadata(&path).ok().filter(|m| m.is_file()).map(|m| m.len()) else {
+            continue;
+        };
+        let kind = media_type(&path).map_or("", |k| k.split('/').next().unwrap_or_default());
+        let folder = path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        found.push(format!(
+            "{{\"id\":{},\"name\":{},\"folder\":{},\"size\":{size},\"kind\":\"{kind}\"}}",
+            shared.found.lock().number(&path),
+            json(&name_of(&path)),
+            json(&folder),
+        ));
+    }
+    Ok(format!("[{}]", found.join(",")))
+}
+
+/// What a phone may show in the page instead of saving it. No SVG, which can
+/// contain a program.
+fn media_type(path: &Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match &*extension {
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "avi" => "video/x-msvideo",
+        "wmv" => "video/x-ms-wmv",
+        "mpg" | "mpeg" => "video/mpeg",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "ogg" => "audio/ogg",
+        "opus" => "audio/ogg; codecs=opus",
+        "wav" => "audio/wav",
+        "flac" => "audio/flac",
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "heic" => "image/heic",
+        "bmp" => "image/bmp",
+        _ => return None,
+    })
+}
+
+fn downloads(shared: &Shared) -> Result<String, String> {
+    let list = shared.host.downloads().ok_or("Not available")?;
+    let list = list.iter().map(|d| {
+        let (state, why) = match &d.progress {
+            Progress::Active => ("active", ""),
+            Progress::Paused => ("paused", ""),
+            Progress::Finished => ("finished", ""),
+            Progress::Failed(why) => ("failed", &**why),
+        };
+        format!(
+            "{{\"id\":{},\"name\":{},\"state\":\"{state}\",\"why\":{},\"done\":{},\"size\":{},\"speed\":{}}}",
+            d.id,
+            json(&d.name),
+            json(why),
+            d.done,
+            d.size.map_or("null".into(), |s| s.to_string()),
+            d.speed
+        )
+    });
+    Ok(format!("[{}]", list.collect::<Vec<_>>().join(",")))
+}
+
+/// `start` with an address in the body; `pause` or `resume` with a number.
+fn order_download(stream: &mut TcpStream, request: &mut Request, visit: &Visit) -> Result<(), String> {
+    let number = request.parameter("id").and_then(|id| id.parse().ok());
+    let order = match (request.parameter("do").as_deref(), number) {
+        (Some("start"), _) => {
+            let mut data = Vec::new();
+            body(stream, request, LONGEST_ADDRESS, &mut data, visit)?;
+            Order::Start(String::from_utf8_lossy(&data).trim().to_owned())
+        }
+        (Some("pause"), Some(id)) => Order::Pause(id),
+        (Some("resume"), Some(id)) => Order::Resume(id),
+        _ => return Err("Which download?".into()),
+    };
+    visit.shared.host.download(order)
+}
+
+fn show_screen(stream: &mut TcpStream, request: Request, visit: &Visit) {
+    let shared = visit.shared;
     let Some(key) = request.key.filter(|_| shared.remote.load(Ordering::Relaxed)) else {
         return answer(stream, "403 Forbidden", "text/plain", b"");
     };
     let number = shared.viewer.fetch_add(1, Ordering::Relaxed) + 1;
     let is_latest = || shared.viewer.load(Ordering::Relaxed) == number;
     shared.is_watched.store(true, Ordering::Relaxed);
-    (shared.changed)();
-    let goes_on =
-        || is_latest() && shared.remote.load(Ordering::Relaxed) && !shared.stopped.load(Ordering::Relaxed);
-    crate::remote::serve(stream, &key, request.body, &goes_on, &|| shared.touch());
+    shared.host.changed();
+    let goes_on = || is_latest() && shared.remote.load(Ordering::Relaxed) && visit.is_allowed();
+    crate::remote::serve(stream, &key, request.body, &goes_on, &|| visit.touch());
     if is_latest() {
         shared.is_watched.store(false, Ordering::Relaxed);
-        (shared.changed)();
+        shared.host.changed();
     }
 }
 
-fn state(shared: &Shared) -> String {
+fn state(visit: &Visit) -> String {
+    let shared = visit.shared;
     let files = shared.offered.lock().clone();
     let files = files.iter().map(|f| {
         let size = std::fs::metadata(f).map_or(0, |m| m.len());
@@ -130,10 +311,13 @@ fn state(shared: &Shared) -> String {
     let pc = std::env::var("COMPUTERNAME").unwrap_or_default();
     let files = files.collect::<Vec<_>>().join(",");
     format!(
-        "{{\"pc\":{},\"files\":[{files}],\"text\":{},\"screen\":{}}}",
+        "{{\"pc\":{},\"files\":[{files}],\"text\":{},\"screen\":{},\"search\":{},\"downloads\":{},\"trust\":{}}}",
         json(&pc),
         json(&shared.text.lock()),
-        shared.remote.load(Ordering::Relaxed)
+        shared.remote.load(Ordering::Relaxed),
+        shared.host.may_search(),
+        shared.host.has_downloads(),
+        may_be_trusted(visit),
     )
 }
 
@@ -149,10 +333,14 @@ pub(super) fn part_of(range: Option<(Option<u64>, Option<u64>)>, size: u64) -> O
     }
 }
 
-fn send_file(stream: &mut TcpStream, request: &Request, route: &str, shared: &Shared) {
-    // By number, so that no path ever comes from the phone.
-    let number: Option<usize> = route.strip_prefix("file/").and_then(|n| n.split('/').next()?.parse().ok());
-    let path = number.and_then(|n| shared.offered.lock().get(n).cloned());
+/// `kind` is for what the page shows itself; everything else is saved.
+fn send_file(
+    stream: &mut TcpStream,
+    request: &Request,
+    path: Option<PathBuf>,
+    kind: Option<&str>,
+    visit: &Visit,
+) {
     let opened = path.and_then(|p| {
         let file = File::open(&p).ok()?;
         let size = file.metadata().ok().filter(|m| m.is_file())?.len();
@@ -165,7 +353,8 @@ fn send_file(stream: &mut TcpStream, request: &Request, route: &str, shared: &Sh
         return answer(stream, "416 Range Not Satisfiable", "text/plain", b"");
     };
     let mut more = format!(
-        "Accept-Ranges: bytes\r\nContent-Disposition: attachment; filename*=UTF-8''{}\r\n",
+        "Accept-Ranges: bytes\r\nContent-Disposition: {}; filename*=UTF-8''{}\r\n",
+        if kind.is_some() { "inline" } else { "attachment" },
         http::encode(&name_of(&path))
     );
     let status = if request.range.is_some() {
@@ -174,12 +363,17 @@ fn send_file(stream: &mut TcpStream, request: &Request, route: &str, shared: &Sh
     } else {
         "200 OK"
     };
-    let head = http::head(status, "application/octet-stream", to - from, &more);
+    let head = http::head(status, kind.unwrap_or("application/octet-stream"), to - from, &more);
     let mut send = || -> std::io::Result<()> {
         file.seek(SeekFrom::Start(from))?;
         stream.write_all(head.as_bytes())?;
         let (mut left, mut buffer) = (to - from, vec![0; 256 * 1024]);
-        while left > 0 && !shared.stopped.load(Ordering::Relaxed) {
+        let mut awake: Option<Instant> = None;
+        while left > 0 && visit.is_allowed() {
+            if awake.is_none_or(|t| t.elapsed() > STAY_AWAKE) {
+                awake = Some(Instant::now());
+                crate::os::stay_awake();
+            }
             let most = buffer.len().min(usize::try_from(left).unwrap_or(usize::MAX));
             let count = file.read(&mut buffer[..most])?;
             if count == 0 {
@@ -187,7 +381,7 @@ fn send_file(stream: &mut TcpStream, request: &Request, route: &str, shared: &Sh
             }
             stream.write_all(&buffer[..count])?;
             left -= count as u64;
-            shared.touch();
+            visit.touch();
         }
         stream.flush()
     };
@@ -200,7 +394,7 @@ fn body(
     request: &mut Request,
     most: u64,
     to: &mut dyn Write,
-    shared: &Shared,
+    visit: &Visit,
 ) -> Result<(), String> {
     let length = request.length.ok_or("No length")?;
     if length > most {
@@ -212,7 +406,7 @@ fn body(
     write(to, first)?;
     let (mut left, mut buffer) = (length - first.len() as u64, vec![0; 256 * 1024]);
     while left > 0 {
-        if shared.stopped.load(Ordering::Relaxed) {
+        if !visit.is_allowed() {
             return Err("Closed on the computer".into());
         }
         let most = buffer.len().min(usize::try_from(left).unwrap_or(usize::MAX));
@@ -222,19 +416,20 @@ fn body(
         }
         write(to, &buffer[..count])?;
         left -= count as u64;
-        shared.touch();
+        visit.touch();
     }
     Ok(())
 }
 
-fn receive_file(stream: &mut TcpStream, request: &mut Request, shared: &Shared) -> Result<(), String> {
+fn receive_file(stream: &mut TcpStream, request: &mut Request, visit: &Visit) -> Result<(), String> {
+    let shared = visit.shared;
     let name = safe_name(&request.parameter("name").unwrap_or_default());
     std::fs::create_dir_all(&shared.inbox).map_err(|e| format!("Not saved: {e}"))?;
     // Under another name until it is complete.
     let part = free_name(&shared.inbox, &format!("{name}.{:?}", std::thread::current().id()), "part");
     let mut file =
         File::options().write(true).create_new(true).open(&part).map_err(|e| format!("Not saved: {e}"))?;
-    let result = body(stream, request, u64::MAX, &mut file, shared);
+    let result = body(stream, request, u64::MAX, &mut file, visit);
     drop(file);
     let place = result.and_then(|()| {
         mark_as_foreign(&part);
@@ -255,9 +450,10 @@ fn receive_file(stream: &mut TcpStream, request: &mut Request, shared: &Shared) 
     }
 }
 
-fn receive_text(stream: &mut TcpStream, request: &mut Request, shared: &Shared) -> Result<(), String> {
+fn receive_text(stream: &mut TcpStream, request: &mut Request, visit: &Visit) -> Result<(), String> {
+    let shared = visit.shared;
     let mut data = Vec::new();
-    body(stream, request, LONGEST_TEXT, &mut data, shared)?;
+    body(stream, request, LONGEST_TEXT, &mut data, visit)?;
     let text = String::from_utf8_lossy(&data).trim().to_owned();
     if !text.is_empty() {
         shared.receive(Received::Text(text));
@@ -271,21 +467,22 @@ fn scan_place(request: &Request, shared: &Shared) -> Result<PathBuf, String> {
     if id.is_empty() || id.len() > 20 || !id.bytes().all(|b| b.is_ascii_digit()) {
         return Err("Which scan?".into());
     }
-    Ok(scan_folder(shared).join(id))
+    Ok(shared.scans.join(id))
 }
 
 fn page_place(folder: &Path, page: usize) -> PathBuf {
     folder.join(format!("{page:04}.jpg"))
 }
 
-fn receive_scan(stream: &mut TcpStream, request: &mut Request, shared: &Shared) -> Result<(), String> {
+fn receive_scan(stream: &mut TcpStream, request: &mut Request, visit: &Visit) -> Result<(), String> {
+    let shared = visit.shared;
     let folder = scan_place(request, shared)?;
     let page: usize = request.parameter("page").and_then(|p| p.parse().ok()).unwrap_or(MOST_SCANNED);
     if page >= MOST_SCANNED {
         return Err("Too many pages".into());
     }
     let mut data = Vec::new();
-    body(stream, request, LARGEST_SCAN, &mut data, shared)?;
+    body(stream, request, LARGEST_SCAN, &mut data, visit)?;
     if img2pdf::jpeg(&data).is_none() {
         return Err("Not a picture".into());
     }

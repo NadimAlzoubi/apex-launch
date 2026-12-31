@@ -38,6 +38,8 @@ pub enum Field {
     Speed,
     #[cfg(feature = "tool-download")]
     Connections,
+    #[cfg(feature = "tool-phone")]
+    PhoneSearch,
     History,
     Clipboard,
     Results,
@@ -45,6 +47,9 @@ pub enum Field {
     Folder(usize),
     AddFolder,
     File,
+    /// Added by `update.rs`.
+    #[cfg(feature = "tool-download")]
+    Update,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +61,9 @@ pub enum Control {
     Steps(String),
     Switch(bool),
     Button(&'static str),
+    /// Only the label.
+    #[cfg(feature = "tool-download")]
+    Nothing,
     /// The shortcut, shown like a key.
     Keys(String),
 }
@@ -110,6 +118,8 @@ pub fn entries(config: &Config) -> Vec<Entry> {
                 CONNECTIONS.iter().position(|c| c.1 == config.download_connections),
             ),
         ),
+        #[cfg(feature = "tool-phone")]
+        of(Field::PhoneSearch, "Find files of this PC from the phone", Control::Switch(config.phone_search)),
         of(Field::History, "Remember searches", Control::Switch(config.search_history)),
         of(
             Field::Clipboard,
@@ -167,6 +177,8 @@ pub fn change(config: &mut Config, field: Field, change: Change) {
             let at = CONNECTIONS.iter().position(|c| c.1 == config.download_connections);
             config.download_connections = CONNECTIONS[step(at, CONNECTIONS.len())].1;
         }
+        #[cfg(feature = "tool-phone")]
+        Field::PhoneSearch => config.phone_search = !config.phone_search,
         Field::History => config.search_history = !config.search_history,
         Field::Clipboard => config.clipboard.enabled = !config.clipboard.enabled,
         Field::Results => {
@@ -180,6 +192,8 @@ pub fn change(config: &mut Config, field: Field, change: Change) {
             }
         }
         Field::Hotkey | Field::AddFolder | Field::File => {}
+        #[cfg(feature = "tool-download")]
+        Field::Update => {}
     }
 }
 

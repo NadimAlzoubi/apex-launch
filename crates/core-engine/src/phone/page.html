@@ -3,7 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>apex-launch</title>
+<title>RustyDash</title>
+<link rel="icon" type="image/png" sizes="192x192" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="apple-mobile-web-app-title" content="RustyDash">
 <style>
 :root{color-scheme:light dark;--bg:#f6f6fa;--card:#fff;--text:#1c1d24;--muted:#646779;--line:#dcdde6;--accent:#5566e8;--on:#fff;--soft:#e9ebfd;--good:#17804a;--bad:#c42626}
 @media(prefers-color-scheme:dark){:root{--bg:#14151a;--card:#1d1f27;--text:#edeef3;--muted:#999caa;--line:#30323d;--accent:#7c8cff;--on:#14151a;--soft:#262a45;--good:#62cc8e;--bad:#ff7070}}
@@ -13,9 +16,10 @@ body{margin:0;background:var(--bg);color:var(--text);font:17px/1.5 system-ui,"Se
 header{display:flex;align-items:center;gap:8px;padding:18px 2px 12px}
 h1{font-size:18px;margin:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #link{font-size:14px;color:var(--good)}#link.off{color:var(--bad)}
-nav{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:4px;margin-bottom:16px}
+nav{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,auto);justify-content:stretch;gap:2px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:4px;margin-bottom:16px}
 button{font:inherit;color:inherit;background:none;border:0;border-radius:10px;padding:10px;min-height:44px;cursor:pointer;touch-action:manipulation}
 button:focus-visible,a:focus-visible,label:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+nav button{font-size:15px;padding:10px 4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 nav button[aria-selected=true]{background:var(--soft);color:var(--accent);font-weight:600}
 .big{display:block;width:100%;background:var(--accent);color:var(--on);font-weight:600;text-align:center;border-radius:14px;padding:14px;cursor:pointer;margin:0 0 12px}
 .big:disabled{opacity:.45}
@@ -41,22 +45,76 @@ textarea,input[type=text]{width:100%;font:inherit;color:inherit;background:var(-
 .row button{background:var(--card);border:1px solid var(--line)}
 .row button[aria-pressed=true]{background:var(--soft);color:var(--accent)}
 .row .go{background:var(--accent);color:var(--on);font-weight:600;border-color:transparent}
+input[type=search]{width:100%;font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin:0 0 10px;-webkit-appearance:none;appearance:none}
+#kinds{display:flex;gap:6px;overflow-x:auto;margin:0 0 12px;scrollbar-width:none}
+#kinds button{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:6px 14px;min-height:40px;font-size:15px;white-space:nowrap}
+#kinds button[aria-pressed=true]{background:var(--soft);color:var(--accent);border-color:transparent;font-weight:600}
+.hit{display:flex;align-items:stretch}
+.hit>button{flex:1;min-width:0;text-align:start;padding:12px 14px}
+.hit>a{flex:none;display:flex;align-items:center;justify-content:center;width:52px;padding:0;color:var(--accent);border-inline-start:1px solid var(--line)}
+.hit svg,.load svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.folder{display:block;color:var(--muted);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:ltr;text-align:start}
+html[dir=rtl] .folder,html[dir=rtl] .hit .name,html[dir=rtl] .load .name,html[dir=rtl] .hit .note{text-align:right}
+.load{display:flex;align-items:center;gap:10px;padding:12px 14px}
+.load>span{flex:1;min-width:0}
+.load button{flex:none;width:44px;padding:0;display:flex;align-items:center;justify-content:center;background:var(--soft);color:var(--accent)}
+#ask{padding:14px;margin-bottom:16px}
+#ask p{margin:0 0 10px}#ask .big{margin:0}
+#ask input{background:var(--bg)}
+#home p{margin:0 0 6px}
+#player{position:fixed;inset:0;background:#000;color:#fff;z-index:3;display:flex;flex-direction:column;padding-bottom:env(safe-area-inset-bottom)}
+#player header{padding:10px 14px;gap:4px}
+#player h1{font-size:16px;font-weight:600;direction:auto;unicode-bidi:plaintext}
+#player header a{color:#fff;padding:10px;text-decoration:none}
+#show{flex:1;min-height:0;display:flex;align-items:center;justify-content:center}
+#show video,#show img{max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain}
+#show audio{width:calc(100% - 32px)}
+#show p{padding:0 28px;text-align:center}
 </style>
 </head>
 <body>
-<header><h1 id="pc">apex-launch</h1><span id="link" role="status"></span></header>
+<header><h1 id="pc">RustyDash</h1><span id="link" role="status"></span></header>
 <nav role="tablist">
 <button role="tab" data-tab="files" aria-selected="true"></button>
+<button role="tab" data-tab="search" aria-selected="false"></button>
+<button role="tab" data-tab="loads" aria-selected="false" hidden></button>
 <button role="tab" data-tab="scan" aria-selected="false"></button>
 <button role="tab" data-tab="text" aria-selected="false"></button>
 </nav>
 <a id="screen" class="big second" href="screen" style="text-decoration:none" data-t="screen" hidden></a>
+<div id="ask" class="card" hidden>
+<p data-t="askTrust"></p>
+<input id="myName" type="text" maxlength="40" autocomplete="off">
+<button id="trust" class="big" data-t="trust"></button>
+<p id="trusted" class="note bad" role="status" style="margin:8px 0 0" hidden></p>
+</div>
+<div id="home" class="card" style="padding:14px;margin-bottom:16px" hidden>
+<p><strong data-t="nowTrusted"></strong></p>
+<p id="how"></p>
+<button id="gotIt" class="big second" style="margin:8px 0 0" data-t="gotIt"></button>
+</div>
 <section id="files">
 <label class="big"><span data-t="send"></span><input id="pick" type="file" multiple></label>
 <ul id="sent"></ul>
 <h2 data-t="offered"></h2>
 <ul id="offered"></ul>
 <p id="none" class="note" data-t="none"></p>
+</section>
+<section id="search" hidden>
+<p id="noSearch" class="note" data-t="noSearch" hidden></p>
+<div id="searching">
+<input id="query" type="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" dir="auto">
+<div id="kinds"></div>
+<ul id="hits"></ul>
+<p id="nohits" class="note" role="status"></p>
+</div>
+</section>
+<section id="loads" hidden>
+<textarea id="address" rows="2" dir="ltr" inputmode="url" autocapitalize="off" spellcheck="false" style="margin-bottom:10px"></textarea>
+<button id="load" class="big" data-t="load"></button>
+<p id="loadNote" class="note" role="status"></p>
+<ul id="loadList"></ul>
+<p id="noLoads" class="note" data-t="noLoads"></p>
 </section>
 <section id="scan" hidden>
 <label class="big"><span data-t="shoot"></span><input id="shot" type="file" accept="image/*" capture="environment"></label>
@@ -76,6 +134,10 @@ textarea,input[type=text]{width:100%;font:inherit;color:inherit;background:var(-
 <div class="card" id="pcText" style="padding:12px 14px;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text" dir="auto"></div>
 <button id="copy" class="big second" style="margin-top:12px" data-t="copy" hidden></button>
 </section>
+<div id="player" hidden role="dialog" aria-modal="true">
+<header><button id="closePlayer">✕</button><h1 id="playing"></h1><a id="savePlaying" download data-t="save"></a></header>
+<div id="show"></div>
+</div>
 <div id="editor" hidden role="dialog" aria-modal="true">
 <p class="note" style="margin:0" data-t="corners"></p>
 <div id="stage"><canvas id="view"></canvas></div>
@@ -84,12 +146,14 @@ textarea,input[type=text]{width:100%;font:inherit;color:inherit;background:var(-
 </div>
 <script>
 "use strict";
-const T={en:{screen:"Show and control the computer",files:"Files",scan:"Scan",text:"Text",send:"Send files to the computer",offered:"From the computer",none:"Files you add on the computer appear here.",on:"Connected",off:"No connection",sent:"Sent",failed:"Not sent",shoot:"Photograph a page",gallery:"Choose photos",corners:"Drag the corners to the edges of the page.",paper:"Clean paper",turn:"Turn",whole:"Whole photo",drop:"Discard",keep:"Keep",title:"Name of the file (optional)",make:n=>n===1?"Send 1 page as PDF":`Send ${n} pages as PDF`,sending:"Sending…",made:"The PDF is on the computer.",remove:"Remove page",tell:"Send the text",told:"Sent to the computer.",fromPc:"From the computer",nothing:"Nothing yet.",copy:"Copy",copied:"Copied",badPhoto:"This photo cannot be opened."},
-ar:{screen:"عرض شاشة الكمبيوتر والتحكم بها",files:"الملفات",scan:"مسح ضوئي",text:"نص",send:"إرسال ملفات إلى الكمبيوتر",offered:"من الكمبيوتر",none:"تظهر هنا الملفات التي تضيفها على الكمبيوتر.",on:"متصل",off:"لا يوجد اتصال",sent:"أُرسل",failed:"لم يُرسل",shoot:"تصوير صفحة",gallery:"اختيار صور",corners:"اسحب الزوايا إلى حواف الورقة.",paper:"تنظيف الورقة",turn:"تدوير",whole:"الصورة كاملة",drop:"تجاهل",keep:"اعتماد",title:"اسم الملف (اختياري)",make:n=>n===1?"إرسال صفحة واحدة بصيغة PDF":`إرسال الصفحات (${n}) بصيغة PDF`,sending:"جارٍ الإرسال…",made:"أصبح ملف PDF على الكمبيوتر.",remove:"إزالة الصفحة",tell:"إرسال النص",told:"أُرسل إلى الكمبيوتر.",fromPc:"من الكمبيوتر",nothing:"لا شيء بعد.",copy:"نسخ",copied:"نُسخ",badPhoto:"تعذر فتح هذه الصورة.",why:{"Closed on the computer":"أُغلق الاتصال من الكمبيوتر","Interrupted":"انقطع الاتصال","Too large":"الملف كبير جدًا","Too many pages":"عدد الصفحات كبير جدًا","Some pages are missing. Send them again":"بعض الصفحات ناقصة، أعد الإرسال"}}}[document.documentElement.lang];
+const T={en:{screen:"Show and control the computer",files:"Files",scan:"Scan",text:"Text",send:"Send files to the computer",offered:"From the computer",none:"Files you add on the computer appear here.",on:"Connected",off:"No connection",sent:"Sent",failed:"Not sent",shoot:"Photograph a page",gallery:"Choose photos",corners:"Drag the corners to the edges of the page.",paper:"Clean paper",turn:"Turn",whole:"Whole photo",drop:"Discard",keep:"Keep",title:"Name of the file (optional)",make:n=>n===1?"Send 1 page as PDF":`Send ${n} pages as PDF`,sending:"Sending…",made:"The PDF is on the computer.",remove:"Remove page",tell:"Send the text",told:"Sent to the computer.",fromPc:"From the computer",nothing:"Nothing yet.",copy:"Copy",copied:"Copied",badPhoto:"This photo cannot be opened.",search:"Search",loads:"Downloads",askTrust:"Open this page any time from an icon on this phone, without scanning a code?",trust:"Trust this phone",myName:"Name of this phone",nowTrusted:"This phone is trusted now.",iphone:"Tap the Share button, then “Add to Home Screen”.",android:"Open the browser menu (⋮), then “Add to Home screen”.",gotIt:"Done",noSearch:"To search from here, open the phone page on the computer and switch on “Find files of this PC from the phone”.",query:"Name of a file",kinds:{"":"All","video:":"Videos","audio:":"Music","img:":"Pictures","doc:":"Documents"},nohits:"Nothing found.",save:"Save",cannot:"This phone cannot play this kind of file. Save it and open it with another app.",address:"Address of a file (https://…)",load:"Download on the computer",noLoads:"No downloads on the computer.",paused:"Paused",finished:"Finished",pause:"Pause",resume:"Continue"},
+ar:{screen:"عرض شاشة الكمبيوتر والتحكم بها",files:"الملفات",scan:"مسح ضوئي",text:"نص",send:"إرسال ملفات إلى الكمبيوتر",offered:"من الكمبيوتر",none:"تظهر هنا الملفات التي تضيفها على الكمبيوتر.",on:"متصل",off:"لا يوجد اتصال",sent:"أُرسل",failed:"لم يُرسل",shoot:"تصوير صفحة",gallery:"اختيار صور",corners:"اسحب الزوايا إلى حواف الورقة.",paper:"تنظيف الورقة",turn:"تدوير",whole:"الصورة كاملة",drop:"تجاهل",keep:"اعتماد",title:"اسم الملف (اختياري)",make:n=>n===1?"إرسال صفحة واحدة بصيغة PDF":`إرسال الصفحات (${n}) بصيغة PDF`,sending:"جارٍ الإرسال…",made:"أصبح ملف PDF على الكمبيوتر.",remove:"إزالة الصفحة",tell:"إرسال النص",told:"أُرسل إلى الكمبيوتر.",fromPc:"من الكمبيوتر",nothing:"لا شيء بعد.",copy:"نسخ",copied:"نُسخ",badPhoto:"تعذر فتح هذه الصورة.",search:"بحث",loads:"تنزيلات",askTrust:"هل تريد فتح هذه الصفحة في أي وقت من أيقونة على هذا الهاتف، دون تصوير الرمز؟",trust:"الوثوق بهذا الهاتف",myName:"اسم هذا الهاتف",nowTrusted:"أصبح هذا الهاتف موثوقًا.",iphone:"اضغط زر المشاركة، ثم «إضافة إلى الشاشة الرئيسية».",android:"افتح قائمة المتصفح (⋮)، ثم «إضافة إلى الشاشة الرئيسية».",gotIt:"تم",noSearch:"للبحث من هنا، افتح صفحة الهاتف على الكمبيوتر وفعّل «البحث في ملفات هذا الجهاز من الهاتف».",query:"اسم الملف",kinds:{"":"الكل","video:":"فيديو","audio:":"صوت","img:":"صور","doc:":"مستندات"},nohits:"لا توجد نتائج.",save:"حفظ",cannot:"لا يستطيع هذا الهاتف تشغيل هذا النوع من الملفات. احفظه وافتحه بتطبيق آخر.",address:"رابط الملف (https://…)",load:"تنزيل على الكمبيوتر",noLoads:"لا توجد تنزيلات على الكمبيوتر.",paused:"متوقف مؤقتًا",finished:"اكتمل",pause:"إيقاف مؤقت",resume:"متابعة",why:{"This is not a web address":"هذا ليس رابطًا صحيحًا","The Downloads folder was not found":"تعذر العثور على مجلد التنزيلات","Too many trusted phones. Remove one first":"عدد الهواتف الموثوقة كبير، احذف أحدها من الكمبيوتر أولًا","Switch on trusted phones on the computer first":"فعّل الهواتف الموثوقة على الكمبيوتر أولًا","Search is switched off on the computer":"البحث متوقف من الكمبيوتر","The file is not on the server":"الملف غير موجود على الخادم","The server does not allow this download":"لا يسمح الخادم بهذا التنزيل","Closed on the computer":"أُغلق الاتصال من الكمبيوتر","Interrupted":"انقطع الاتصال","Too large":"الملف كبير جدًا","Too many pages":"عدد الصفحات كبير جدًا","Some pages are missing. Send them again":"بعض الصفحات ناقصة، أعد الإرسال"}}}[document.documentElement.lang];
 const $=id=>document.getElementById(id);
 document.querySelectorAll("[data-t]").forEach(e=>e.textContent=T[e.dataset.t]);
 $("title").placeholder=T.title;$("title").setAttribute("aria-label",T.title);$("words").setAttribute("aria-label",T.text);
-document.querySelectorAll("[data-tab]").forEach(b=>{b.textContent=T[b.dataset.tab];b.onclick=()=>{document.querySelectorAll("[data-tab]").forEach(o=>{o.setAttribute("aria-selected",o===b);$(o.dataset.tab).hidden=o!==b})}});
+document.querySelectorAll("[data-tab]").forEach(b=>{b.textContent=T[b.dataset.tab];b.onclick=()=>{document.querySelectorAll("[data-tab]").forEach(o=>{o.setAttribute("aria-selected",o===b);$(o.dataset.tab).hidden=o!==b});if(b.dataset.tab==="loads")loads()}});
+const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
+const icon=d=>{const n="http://www.w3.org/2000/svg",s=document.createElementNS(n,"svg"),p=document.createElementNS(n,"path");s.setAttribute("viewBox","0 0 24 24");s.setAttribute("aria-hidden","true");p.setAttribute("d",d);s.append(p);return s};
 const size=n=>{const u=["B","KB","MB","GB"];let i=0;while(n>=1024&&i<3){n/=1024;i++}return (i?n.toFixed(1):n)+" "+u[i]};
 
 // --- news from the computer
@@ -99,7 +163,9 @@ async function news(){
     const r=await fetch("state",{cache:"no-store"});if(!r.ok)throw 0;
     const s=await r.json();
     $("link").textContent=T.on;$("link").className="";
-    $("pc").textContent=s.pc||"apex-launch";$("screen").hidden=!s.screen;
+    $("pc").textContent=s.pc||"RustyDash";$("screen").hidden=!s.screen;
+    document.querySelector("[data-tab=loads]").hidden=!s.downloads;$("ask").hidden=!s.trust;
+    $("noSearch").hidden=s.search;$("searching").hidden=!s.search;
     const now=JSON.stringify(s);
     if(now!==known){known=now;
       $("offered").replaceChildren(...s.files.map((f,i)=>{const li=document.createElement("li"),a=document.createElement("a"),n=document.createElement("span"),z=document.createElement("span");a.href="file/"+i;a.setAttribute("download",f.name);n.className="name";n.textContent=f.name;z.className="note";z.textContent=size(f.size);z.dir="ltr";a.append(n,z);li.append(a);return li}));
@@ -132,6 +198,100 @@ $("copy").onclick=()=>{
   const r=document.createRange();r.selectNodeContents($("pcText"));const s=getSelection();s.removeAllRanges();s.addRange(r);
   if(document.execCommand("copy"))$("copy").textContent=T.copied;
   setTimeout(()=>$("copy").textContent=T.copy,1500);
+};
+
+// --- a phone that may come back
+const isApple=/iPhone|iPad|iPod/.test(navigator.userAgent)||(/Macintosh/.test(navigator.userAgent)&&navigator.maxTouchPoints>1);
+$("myName").value=isApple?(/iPad|Macintosh/.test(navigator.userAgent)?"iPad":"iPhone"):/Android/.test(navigator.userAgent)?"Android":"";
+$("myName").placeholder=T.myName;$("myName").setAttribute("aria-label",T.myName);
+// Not every phone knows the computer by its name, which outlives its address.
+async function reaches(place){
+  const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),4000);
+  try{await fetch(place+"/hello",{mode:"no-cors",cache:"no-store",signal:stop.signal});return true}catch{return false}finally{clearTimeout(timer)}
+}
+$("trust").onclick=async()=>{
+  const b=$("trust"),note=$("trusted");b.disabled=true;note.hidden=true;
+  try{
+    const r=await fetch("trust?name="+encodeURIComponent($("myName").value.trim()),{method:"POST"});
+    if(!r.ok){const why=await r.text();throw new Error((T.why||{})[why]||why)}
+    const{path,places}=await r.json();let to=places[places.length-1];
+    for(const p of places)if(await reaches(p)){to=p;break}
+    location.replace(to+path+"#new");return;
+  }catch(x){note.textContent=x.message;note.hidden=false}
+  b.disabled=false;
+};
+if(location.hash==="#new"){
+  // The icon gets the address without this.
+  history.replaceState(null,"",location.pathname);
+  $("how").textContent=isApple?T.iphone:T.android;$("home").hidden=false;
+}
+$("gotIt").onclick=()=>$("home").hidden=true;
+
+// --- files of the computer
+const DOWN="M12 4v11M7 11l5 5 5-5M5 20h14",PAUSE="M9 5v14M15 5v14",PLAY="M8 5l11 7-11 7z",AGAIN="M20 12a8 8 0 1 1-2.5-5.8M20 3v4h-4";
+let kind="",asked=0,later=0;
+$("query").placeholder=T.query;$("query").setAttribute("aria-label",T.query);
+$("kinds").append(...Object.entries(T.kinds).map(([k,name])=>{const b=el("button","",name);b.setAttribute("aria-pressed",k===kind);b.onclick=()=>{kind=k;[...$("kinds").children].forEach(o=>o.setAttribute("aria-pressed",o===b));find()};return b}));
+async function find(){
+  const words=$("query").value.trim(),mine=++asked;
+  if(!words&&!kind){$("hits").replaceChildren();$("nohits").textContent="";return}
+  try{
+    const r=await fetch("find?q="+encodeURIComponent((kind+" "+words).trim()),{cache:"no-store"});
+    if(!r.ok)throw 0;const hits=await r.json();if(mine!==asked)return;
+    $("hits").replaceChildren(...hits.map(h=>{
+      const li=el("li","hit"),b=el("button"),a=el("a"),f=el("span","folder",h.folder),z=el("span","note folder",size(h.size)),url="found/"+h.id+"/"+encodeURIComponent(h.name);
+      f.title=h.folder;b.append(el("span","name",h.name),f,z);
+      a.href=url;a.setAttribute("download",h.name);a.setAttribute("aria-label",T.save+": "+h.name);a.append(icon(DOWN));
+      b.onclick=()=>h.kind?play(h,url):a.click();li.append(b,a);return li}));
+    $("nohits").textContent=hits.length?"":T.nohits;
+  }catch{if(mine===asked)$("nohits").textContent=T.off}
+}
+$("query").oninput=()=>{clearTimeout(later);later=setTimeout(find,180)};
+$("query").onkeydown=e=>{if(e.key==="Enter"){clearTimeout(later);find();e.target.blur()}};
+function play(h,url){
+  const v=document.createElement(h.kind==="image"?"img":h.kind);
+  v.onerror=()=>$("show").replaceChildren(el("p","",T.cannot));
+  if(h.kind==="image")v.alt=h.name;else{v.controls=true;v.autoplay=true;v.playsInline=true;v.setAttribute("playsinline","")}
+  v.src="watch/"+h.id+"/"+encodeURIComponent(h.name);
+  $("playing").textContent=h.name;$("savePlaying").href=url;$("savePlaying").setAttribute("download",h.name);
+  $("show").replaceChildren(v);$("player").hidden=false;document.body.style.overflow="hidden";
+  // So that the back button of the phone closes it.
+  history.pushState("player","");
+}
+function stopPlaying(){
+  const v=$("show").firstChild;if(v&&v.pause){v.onerror=null;v.pause();v.removeAttribute("src");v.load()}
+  $("show").replaceChildren();$("player").hidden=true;document.body.style.overflow="";
+}
+addEventListener("popstate",()=>{if(!$("player").hidden)stopPlaying()});
+$("closePlayer").onclick=()=>history.back();$("closePlayer").setAttribute("aria-label",T.gotIt);
+
+// --- downloads on the computer
+$("address").placeholder=T.address;$("address").setAttribute("aria-label",T.address);
+let loadTimer=0,shown="";
+async function loads(){
+  clearTimeout(loadTimer);if($("loads").hidden)return;
+  try{
+    const r=await fetch("downloads",{cache:"no-store"});if(!r.ok)throw 0;const text=await r.text();
+    if(text!==shown){shown=text;const list=JSON.parse(text);
+      $("loadList").replaceChildren(...list.map(d=>{
+        const li=el("li"),row=el("div","load"),info=el("span"),line=el("span","note");info.append(el("span","name",d.name));
+        if(d.state!=="finished"&&d.size){const p=el("progress");p.max=d.size;p.value=d.done;info.append(p)}
+        const amount=d.size&&d.state!=="finished"?size(d.done)+" / "+size(d.size):size(d.done);
+        if(d.state==="failed"){line.textContent=(T.why||{})[d.why]||d.why;line.classList.add("bad")}
+        else{const n=el("bdi","",amount+(d.state==="active"&&d.speed?" · "+size(d.speed)+"/s":""));n.dir="ltr";if(T[d.state])line.append(T[d.state]+" · ");line.append(n)}
+        info.append(line);row.append(info);
+        if(d.state!=="finished"){const b=el("button"),on=d.state==="active";b.append(icon(on?PAUSE:d.state==="failed"?AGAIN:PLAY));b.setAttribute("aria-label",on?T.pause:T.resume);b.onclick=()=>order(on?"pause":"resume",d.id);row.append(b)}
+        li.append(row);return li}));
+      $("noLoads").hidden=list.length>0;
+    }
+  }catch{}
+  clearTimeout(loadTimer);loadTimer=setTimeout(loads,1000);
+}
+async function order(what,id){try{await post("download?do="+what+"&id="+id,"")}catch(x){$("loadNote").textContent=x.message}loads()}
+$("load").onclick=async()=>{
+  const url=$("address").value.trim();if(!url)return;$("loadNote").textContent="";
+  try{await post("download?do=start",url);$("address").value=""}catch(x){$("loadNote").textContent=x.message}
+  loads();
 };
 
 // --- scanning

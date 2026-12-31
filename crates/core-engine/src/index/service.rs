@@ -26,6 +26,7 @@ const SAVE_EVERY: Duration = Duration::from_secs(300);
 const RESCAN_EVERY: Duration = Duration::from_secs(900);
 /// Past this many queued changes one full scan is cheaper than single updates.
 const MAX_QUEUED: usize = 50_000;
+/// With the first name of the program, so that older snapshots stay readable.
 const SNAPSHOT_MAGIC: &[u8; 8] = b"APEXIDX1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -29,8 +29,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::{WindowId, shell, wide};
 use crate::i18n::{is_arabic, tr};
 
-const CLASS: &str = "ApexLaunchHost";
-const BUTTON_CLASS: &str = "ApexLaunchTaskbarButton";
+const CLASS: &str = "RustyDashHost";
+const BUTTON_CLASS: &str = "RustyDashTaskbarButton";
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SHOW: u32 = WM_APP + 2;
 const WM_SET_HOTKEY: u32 = WM_APP + 3;
@@ -71,6 +71,15 @@ pub enum Event {
     /// A download with this number has changed.
     #[cfg(feature = "tool-download")]
     DownloadNews(u64, core_engine::download::Event),
+    /// What is published, or why that is not known.
+    #[cfg(feature = "tool-download")]
+    NewestVersion(Result<core_engine::update::Release, String>),
+    /// The same as `DownloadNews`, of a new version of this program.
+    #[cfg(feature = "tool-download")]
+    UpdateNews(u64, core_engine::download::Event),
+    /// This program would not be here to hear that it succeeded.
+    #[cfg(feature = "tool-download")]
+    UpdateFailed(String),
     Preferences,
 }
 
@@ -142,7 +151,7 @@ impl Host {
         let mut icon = tray_data(self.window as HWND);
         icon.uFlags = NIF_INFO;
         icon.dwInfoFlags = kind;
-        copy_into(&mut icon.szInfoTitle, "apex-launch");
+        copy_into(&mut icon.szInfoTitle, "RustyDash");
         copy_into(&mut icon.szInfo, &tr(text));
         // SAFETY: `icon` is fully initialised.
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &icon) };
@@ -189,7 +198,7 @@ fn add_tray_icon(window: HWND) {
     let mut icon = tray_data(window);
     icon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
     icon.uCallbackMessage = WM_TRAY;
-    copy_into(&mut icon.szTip, "apex-launch");
+    copy_into(&mut icon.szTip, "RustyDash");
     // SAFETY: resource 1 is the icon embedded by build.rs.
     unsafe {
         icon.hIcon = LoadIconW(GetModuleHandleW(null()), std::ptr::without_provenance(1));
@@ -286,7 +295,7 @@ fn show_button(shown: bool) {
             DestroyWindow(existing as HWND);
             return;
         }
-        let (class, title) = (wide(BUTTON_CLASS), wide(&tr("Search (apex-launch)")));
+        let (class, title) = (wide(BUTTON_CLASS), wide(&tr("Search (RustyDash)")));
         let window = CreateWindowExW(
             WS_EX_APPWINDOW,
             class.as_ptr(),
@@ -358,7 +367,7 @@ fn show_menu(window: HWND) {
     let layout = if is_arabic() { TPM_LAYOUTRTL } else { 0 };
     let checked = |on| if on { MF_CHECKED } else { 0 };
     let items = [
-        (1, "Open apex-launch", 0),
+        (1, "Open RustyDash", 0),
         (0, "", MF_SEPARATOR),
         (7, "Settings", 0),
         (2, "Rebuild index", 0),

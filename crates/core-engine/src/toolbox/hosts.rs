@@ -13,7 +13,7 @@ fn hosts_file() -> PathBuf {
 fn backup_folder() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map_or_else(std::env::temp_dir, PathBuf::from)
-        .join(r"apex-launch\hosts-backups")
+        .join(r"RustyDash\hosts-backups")
 }
 
 #[derive(Debug, PartialEq, Eq)]

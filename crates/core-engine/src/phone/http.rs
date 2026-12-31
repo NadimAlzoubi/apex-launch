@@ -143,7 +143,8 @@ pub fn head(status: &str, kind: &str, length: u64, more: &str) -> String {
 
 pub fn answer(to: &mut TcpStream, status: &str, kind: &str, body: &[u8]) {
     let policy = "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; \
-                  style-src 'unsafe-inline'; img-src blob: data:; connect-src 'self' ws:; \
+                  style-src 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self'; \
+                  connect-src 'self' ws: http:; \
                   base-uri 'none'; form-action 'none'\r\n";
     let _ = to.write_all(head(status, kind, body.len() as u64, policy).as_bytes());
     let _ = to.write_all(body);

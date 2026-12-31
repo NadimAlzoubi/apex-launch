@@ -151,7 +151,7 @@ impl Task {
             ),
             Self::Sleep { minutes } => ask(
                 format!("Sleep in {}?", power::duration(*minutes)),
-                "Works while apex-launch keeps running. Type “cancel” to stop it.".into(),
+                "Works while RustyDash keeps running. Type “cancel” to stop it.".into(),
                 "Schedule",
             ),
             Self::EditHosts => ask(
@@ -227,7 +227,7 @@ impl Task {
         }
     }
 
-    /// The task as arguments for `apex-launch --task`, which runs it as
+    /// The task as arguments for `rustydash --task`, which runs it as
     /// administrator. `None` for tasks that never need that.
     pub fn arguments(&self) -> Option<Vec<String>> {
         let list = |items: &[&str]| Some(items.iter().map(|s| (*s).to_owned()).collect());

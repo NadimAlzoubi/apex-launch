@@ -111,6 +111,14 @@ pub fn random(bytes: &mut [u8]) -> Result<(), String> {
     if status == 0 { Ok(()) } else { Err("Windows has no random numbers".into()) }
 }
 
+/// Put off the moment when Windows goes to sleep by itself.
+#[cfg(feature = "tool-phone")]
+pub fn stay_awake() {
+    use windows_sys::Win32::System::Power::{ES_SYSTEM_REQUIRED, SetThreadExecutionState};
+    // SAFETY: no preconditions; without ES_CONTINUOUS it only counts once.
+    unsafe { SetThreadExecutionState(ES_SYSTEM_REQUIRED) };
+}
+
 /// Local wall-clock time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Moment {

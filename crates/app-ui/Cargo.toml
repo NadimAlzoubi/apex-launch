@@ -1,6 +1,6 @@
 [package]
 name = "app-ui"
-description = "apex-launch desktop app: window, tray, hotkey and Windows integration"
+description = "RustyDash desktop app: window, tray, hotkey and Windows integration"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ publish.workspace = true
 build = "build.rs"
 
 [[bin]]
-name = "apex-launch"
+name = "rustydash"
 path = "src/main.rs"
 
 [lints]

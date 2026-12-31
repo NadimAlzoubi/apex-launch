@@ -134,11 +134,16 @@ pub struct Launcher {
     /// The page for exchanging things with a phone, in front of the other one.
     #[cfg(feature = "tool-phone")]
     pub(crate) phone: Option<crate::phone::Link>,
+    /// Behind that page, and for trusted phones also without it.
+    #[cfg(feature = "tool-phone")]
+    pub(crate) phones: Option<Arc<core_engine::phone::Phone>>,
     #[cfg(feature = "tool-download")]
-    pub(crate) downloads: Option<core_engine::download::Engine>,
+    pub(crate) downloads: Arc<crate::downloads::Downloads>,
     /// In front of the pages for files and phones.
     #[cfg(feature = "tool-download")]
     pub(crate) downloads_page: Option<crate::downloads::DownloadsPage>,
+    #[cfg(feature = "tool-download")]
+    pub(crate) updater: crate::update::Updater,
     #[cfg(feature = "tool-net-live")]
     pub(crate) meter: core_engine::speed::Meter,
     /// In front of every other page.
@@ -174,6 +179,7 @@ impl Launcher {
         config: Config,
         problem: Option<String>,
         show: bool,
+        news: Option<String>,
     ) -> Result<Self, String> {
         let ctx = &context.egui_ctx;
         ctx.set_fonts(theme::fonts());
@@ -184,7 +190,7 @@ impl Launcher {
         win::set_icon(window);
 
         let data = win::data_dir();
-        let store = Store::open(&data.join("apex.db")).or_else(|e| {
+        let store = Store::open(&data.join("rustydash.db")).or_else(|e| {
             win::log(&format!("database unavailable, using memory only: {e}"));
             Store::in_memory()
         });
@@ -203,6 +209,8 @@ impl Launcher {
             converters: RwLock::new(Registry::with_defaults(&config.currency)),
             changed,
             on_screen,
+            #[cfg(feature = "tool-phone")]
+            phone_search: AtomicBool::new(config.phone_search),
         });
         shared.indexer.set_active(false);
         load_apps(&shared);
@@ -246,6 +254,13 @@ impl Launcher {
         if let Some(problem) = &problem {
             host.notify(problem);
         }
+        #[cfg(feature = "tool-download")]
+        let downloads = Arc::new(crate::downloads::Downloads::new(
+            ctx,
+            &reports,
+            &shared.on_screen,
+            config.download_connections.fixed(),
+        ));
         let placement_file = data.join("window.txt");
         let mut launcher = Self {
             shared,
@@ -284,10 +299,14 @@ impl Launcher {
             desk: None,
             #[cfg(feature = "tool-phone")]
             phone: None,
+            #[cfg(feature = "tool-phone")]
+            phones: None,
             #[cfg(feature = "tool-download")]
-            downloads: None,
+            downloads,
             #[cfg(feature = "tool-download")]
             downloads_page: None,
+            #[cfg(feature = "tool-download")]
+            updater: crate::update::Updater::default(),
             #[cfg(feature = "tool-net-live")]
             meter: core_engine::speed::Meter::new({
                 let wake = ctx.clone();
@@ -295,7 +314,7 @@ impl Launcher {
             }),
             #[cfg(feature = "tool-net-live")]
             speed_page: None,
-            notice: problem.map(|p| (p, Instant::now())),
+            notice: problem.or(news).map(|p| (p, Instant::now())),
             generation: 0,
             window,
             placement: std::fs::read_to_string(&placement_file).ok().and_then(|t| Placement::parse(&t)),
@@ -312,6 +331,8 @@ impl Launcher {
             apps_loaded: Instant::now(),
         };
         launcher.dress(ctx);
+        #[cfg(feature = "tool-phone")]
+        launcher.wait_for_phones(ctx);
         if show {
             launcher.show(ctx);
         }
@@ -683,6 +704,12 @@ impl Launcher {
                 Event::PhoneNews => self.phone_news(ctx),
                 #[cfg(feature = "tool-download")]
                 Event::DownloadNews(id, event) => self.download_news(id, &event),
+                #[cfg(feature = "tool-download")]
+                Event::NewestVersion(answer) => self.newest_version(answer),
+                #[cfg(feature = "tool-download")]
+                Event::UpdateNews(id, event) => self.update_news(ctx, id, event),
+                #[cfg(feature = "tool-download")]
+                Event::UpdateFailed(why) => self.update_failed(why),
                 Event::Quit => self.perform(ctx, Action::Quit),
                 Event::HotkeyUnavailable if self.previous_hotkey.is_some() => {
                     let old = self.previous_hotkey.take().unwrap_or_default();
@@ -698,7 +725,7 @@ impl Launcher {
                 Event::HotkeyUnavailable => {
                     let text = format!(
                         "{} is already used by another program. Choose another hotkey in config.toml, \
-                         or click the tray icon to open apex-launch.",
+                         or click the tray icon to open RustyDash.",
                         self.config.hotkey
                     );
                     win::log(&text);
@@ -825,7 +852,7 @@ impl Launcher {
     }
 
     /// Change config.toml and act on it.
-    fn save_settings(&mut self, ctx: &egui::Context, change: impl FnOnce(&mut Config)) {
+    pub(crate) fn save_settings(&mut self, ctx: &egui::Context, change: impl FnOnce(&mut Config)) {
         match crate::change_config(change) {
             Ok(config) => self.apply_config(ctx, config),
             Err(e) => {
@@ -856,6 +883,8 @@ impl Launcher {
             }
             Field::AddFolder => {}
             Field::File => self.perform(ctx, Action::EditConfig),
+            #[cfg(feature = "tool-download")]
+            Field::Update => self.go_on_updating(ctx),
             Field::Folder(at) => {
                 // By name: the file may have been edited in the meantime.
                 let Some(folder) = self.config.index.roots.get(at).cloned() else { return };
@@ -865,8 +894,17 @@ impl Launcher {
         }
     }
 
+    /// Those of the file, and what is known about updates.
+    pub(crate) fn setting_entries(&self) -> Vec<settings::Entry> {
+        #[cfg_attr(not(feature = "tool-download"), allow(unused_mut))]
+        let mut entries = settings::entries(&self.config);
+        #[cfg(feature = "tool-download")]
+        entries.push(self.update_entry());
+        entries
+    }
+
     fn settings_key(&mut self, ctx: &egui::Context, key: Key, repeat: bool, modifiers: Modifiers) {
-        let entries = settings::entries(&self.config);
+        let entries = self.setting_entries();
         let Some(page) = &mut self.settings else { return };
         if page.captures {
             if key == Key::Escape {
@@ -892,7 +930,10 @@ impl Launcher {
         } else {
             (Key::ArrowRight, Key::ArrowLeft)
         };
-        let is_value = !matches!(field, Field::Hotkey | Field::Folder(_) | Field::AddFolder | Field::File);
+        let is_value = !matches!(
+            entries[page.selected].control,
+            settings::Control::Keys(_) | settings::Control::Button(_)
+        );
         match key {
             Key::Escape => self.settings = None,
             Key::Comma if modifiers.ctrl && !repeat => self.settings = None,
@@ -1086,7 +1127,7 @@ impl Launcher {
             #[cfg(feature = "tool-phone")]
             Effect::Remote => self.open_remote(ctx),
             #[cfg(feature = "tool-download")]
-            Effect::Download(wanted) => self.open_downloads(ctx, wanted),
+            Effect::Download(wanted) => self.open_downloads(wanted),
             #[cfg(feature = "tool-net-live")]
             Effect::Speed => self.open_speed(),
             Effect::UndoRename => self.undo_rename(ctx),
@@ -1347,7 +1388,7 @@ impl Launcher {
                     self.save_placement();
                 }
                 #[cfg(feature = "tool-download")]
-                if let Some(downloads) = &self.downloads {
+                if let Some(downloads) = self.downloads.running() {
                     downloads.close(Duration::from_secs(5));
                 }
                 self.quitting = true;
@@ -1394,10 +1435,15 @@ impl Launcher {
             self.host.set_taskbar_button(config.taskbar_button);
         }
         #[cfg(feature = "tool-download")]
-        if let Some(downloads) = &self.downloads {
-            downloads.set_connections(config.download_connections.fixed());
-        }
+        self.downloads.set_connections(config.download_connections.fixed());
         i18n::set_language(config.language);
+        #[cfg(feature = "tool-phone")]
+        {
+            self.shared.phone_search.store(config.phone_search, Ordering::Relaxed);
+            if let Some(phones) = &self.phones {
+                phones.set_arabic(i18n::is_arabic());
+            }
+        }
         let results_changed = config.max_results != self.config.max_results;
         self.config = config;
         self.dress(ctx);

@@ -28,10 +28,11 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
+use super::renamed::OLD_NAME;
 use super::{WindowId, wide};
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const RUN_VALUE: &str = "apex-launch";
+const RUN_VALUE: &str = "RustyDash";
 
 /// Run shell work on its own COM thread, so that a slow network path or a
 /// security prompt never freezes the window. `failed` gets a message on error.
@@ -380,7 +381,9 @@ pub fn startup_enabled() -> bool {
 
 /// Add or remove the per-user "Run" entry for this executable.
 pub fn set_startup(enabled: bool) -> Result<(), String> {
-    let (key, value) = (wide(RUN_KEY), wide(RUN_VALUE));
+    let (key, value, old) = (wide(RUN_KEY), wide(RUN_VALUE), wide(OLD_NAME));
+    // SAFETY: both strings are NUL-terminated. Usually there is no such value.
+    unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), old.as_ptr()) };
     if !enabled {
         if startup_enabled() {
             // SAFETY: both strings are NUL-terminated.
