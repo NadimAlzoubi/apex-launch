@@ -330,7 +330,7 @@ cargo build --release -p app-ui --no-default-features --features tool-qr
 | `crates/app-ui` | Window, tray, hotkey, clipboard, Windows integration |
 | `scripts` | Build, vendoring, signing, installation |
 | `installer` | Inno Setup script |
-| `website` | The page on GitHub Pages, one file. Its download link and checksum name a release, so update them with each one |
+| `website` | The website, one file. Its download link and checksum name a release, so update them with each one |
 
 To add a conversion, implement `core_engine::convert::Converter` and register
 it in `Registry::with_defaults`. To add a tool, write a function that takes an
