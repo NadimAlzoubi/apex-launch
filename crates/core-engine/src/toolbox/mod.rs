@@ -9,6 +9,7 @@
 
 mod clean;
 mod desk;
+mod diag;
 mod empty;
 mod env;
 mod help;
@@ -162,6 +163,14 @@ pub static SPECS: &[Spec] = &[
         || Box::new(desk::remote),
     ),
     spec("port", &["منفذ"], "port 8080", "Which program uses a port", "PORT", || Box::new(network::port)),
+    spec(
+        "diag",
+        &["تشخيص"],
+        "diag chrome",
+        "Everything about a running program: ports, services, what it started",
+        "DIAG",
+        || Box::new(diag::diag),
+    ),
     spec("ip", &[], "ip", "Addresses, adapters and gateway of this PC", "IP", || Box::new(network::ip)),
     #[cfg(feature = "tool-net-live")]
     spec(

@@ -14,7 +14,7 @@ use windows_sys::Win32::System::Services::{
 };
 
 use super::task::Outcome;
-use super::{Ask, Done, Effect, Failure, Output, Row, Task, Tone, print};
+use super::{Ask, Done, Effect, Failure, Output, Row, Task, Tone, print, process};
 use crate::os::{self, wide};
 use crate::rank::Ranker;
 
@@ -62,14 +62,15 @@ fn manager() -> Result<Service, Failure> {
     Ok(Service(handle))
 }
 
-struct Listed {
+pub(super) struct Listed {
     name: String,
-    display: String,
+    pub display: String,
     state: u32,
-    pid: u32,
+    /// 0 when it does not run.
+    pub pid: u32,
 }
 
-fn list() -> Vec<Listed> {
+pub(super) fn list() -> Vec<Listed> {
     let Ok(manager) = manager() else { return Vec::new() };
     let mut count = 0;
     let buffer = os::grow(|buffer, size| {
@@ -111,7 +112,7 @@ fn list() -> Vec<Listed> {
     }
 }
 
-fn row(service: &Listed) -> Row {
+pub(super) fn row(service: &Listed) -> Row {
     let running = service.state == SERVICE_RUNNING;
     let state = match service.state {
         SERVICE_RUNNING => format!("running · PID {}", service.pid),
@@ -131,6 +132,7 @@ fn row(service: &Listed) -> Row {
     } else {
         row.enter("Start", task(Operation::Start)).more("Start", task(Operation::Start))
     };
+    let row = if service.pid == 0 { row } else { row.more("Diagnose", process::details(service.pid)) };
     row.more("Copy service name", Effect::Copy(service.name.clone()))
         .more("Open Services", Effect::Open(os::system_program("services.msc")))
 }
@@ -326,6 +328,7 @@ mod tests {
         assert!(all.status.unwrap().contains("running"));
         let rows = run_once(&mut svc, "rpcss", false).rows;
         assert!(rows[0].detail.starts_with("RpcSs · running"), "{}", rows[0].detail);
+        assert!(rows[0].more.iter().any(|c| c.label == "Diagnose"));
         assert!(run_once(&mut svc, "no-such-service-xyz", false).rows[0].tone == Tone::Warning);
     }
 

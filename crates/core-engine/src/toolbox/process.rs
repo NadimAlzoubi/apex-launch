@@ -61,8 +61,20 @@ fn created(process: &Handle) -> u64 {
     u64::from(start.dwHighDateTime) << 32 | u64::from(start.dwLowDateTime)
 }
 
+/// A process in the list of Windows, which needs no rights.
+pub struct Listed {
+    pub name: String,
+    /// The id of what started it. That one may be gone, and its id in use by
+    /// something else: ask [`is_parent`].
+    pub parent: u32,
+}
+
 /// Program names of all running processes.
 pub fn names() -> HashMap<u32, String> {
+    all().into_iter().map(|(pid, listed)| (pid, listed.name)).collect()
+}
+
+pub fn all() -> HashMap<u32, Listed> {
     let mut found = HashMap::new();
     // SAFETY: `entry` has its size set, as the API requires.
     unsafe {
@@ -73,7 +85,7 @@ pub fn names() -> HashMap<u32, String> {
         let mut more = Process32FirstW(snapshot.0, &mut entry);
         while more != 0 {
             let name = if entry.th32ProcessID == 0 { "Idle".into() } else { os::narrow(&entry.szExeFile) };
-            found.insert(entry.th32ProcessID, name);
+            found.insert(entry.th32ProcessID, Listed { name, parent: entry.th32ParentProcessID });
             more = Process32NextW(snapshot.0, &mut entry);
         }
     }
@@ -107,9 +119,27 @@ pub fn is_protected(process: &Process) -> bool {
         .is_some_and(|p| unsafe { IsProcessCritical(p.0, &mut critical) } != 0 && critical != 0)
 }
 
+/// Whether a process started another one, as far as Windows tells: `None` when
+/// it did not, and `Some(false)` when nobody can be certain.
+pub fn is_parent(parent: &Process, child: &Process) -> Option<bool> {
+    // These run from the start of Windows to its end, so their ids stay theirs.
+    let is_constant = ["services.exe", "wininit.exe"].iter().any(|n| parent.name.eq_ignore_ascii_case(n));
+    match (parent.created, child.created) {
+        (0, _) | (_, 0) => Some(is_constant),
+        (parent, child) => (parent <= child).then_some(true),
+    }
+}
+
+/// Look at everything about a process.
+pub fn details(pid: u32) -> Effect {
+    Effect::Input(format!("diag {pid}"))
+}
+
 /// Add what can be done with a process to a row's menu.
 pub fn choices(mut row: Row, process: &Process) -> Row {
-    row = row.more("Copy process ID", Effect::Copy(process.pid.to_string()));
+    row = row
+        .more("Copy process ID", Effect::Copy(process.pid.to_string()))
+        .more("Diagnose", details(process.pid));
     if let Some(path) = path(process.pid) {
         row = row.more("Show program in folder", Effect::Reveal(path));
     }
@@ -121,9 +151,13 @@ pub fn choices(mut row: Row, process: &Process) -> Row {
     row
 }
 
+fn gone(process: &Process) -> Failure {
+    Failure::new(format!("{} is no longer running", process.name))
+}
+
 /// Is this id still the process that was shown?
 fn verify(process: &Process) -> Result<(), Failure> {
-    let gone = || Failure::new(format!("{} is no longer running", process.name));
+    let gone = || gone(process);
     let name = names().remove(&process.pid).ok_or_else(gone)?;
     if !name.eq_ignore_ascii_case(&process.name) {
         return Err(gone());
@@ -136,19 +170,61 @@ pub fn end(process: &Process) -> Outcome {
     if is_protected(process) {
         return Err(Failure::new(format!("{} is part of Windows and stays", process.name)));
     }
+    finish(process, &grab(process)?)?;
+    Ok(Done::new(format!("Ended {}", process.name)))
+}
+
+/// Get hold of the process that was shown, to end it. Its id stays its own for
+/// as long as the handle lives.
+fn grab(process: &Process) -> Result<Handle, Failure> {
     verify(process)?;
-    let what = format!("Could not end {}", process.name);
-    let handle = open(process.pid, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE)
-        .ok_or_else(|| Failure::windows(&what, os::last_error()))?;
+    let handle =
+        open(process.pid, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION)
+            .ok_or_else(|| could_not_end(process, os::last_error()))?;
+    let now = created(&handle);
+    if process.created != 0 && now != 0 && now != process.created { Err(gone(process)) } else { Ok(handle) }
+}
+
+fn could_not_end(process: &Process, code: u32) -> Failure {
+    Failure::windows(&format!("Could not end {}", process.name), code)
+}
+
+fn finish(process: &Process, handle: &Handle) -> Result<(), Failure> {
     // SAFETY: the handle has the rights both calls need.
     unsafe {
-        if TerminateProcess(handle.0, 1) == 0 {
-            return Err(Failure::windows(&what, os::last_error()));
+        let ended = TerminateProcess(handle.0, 1) != 0;
+        let code = os::last_error();
+        // Files and ports are free only once it is really gone. One that was
+        // already ending refuses, and is gone in a moment as well.
+        if WaitForSingleObject(handle.0, if ended { 3000 } else { 500 }) != 0 && !ended {
+            return Err(could_not_end(process, code));
         }
-        // Files and ports are free only once it is really gone.
-        WaitForSingleObject(handle.0, 3000);
     }
-    Ok(Done::new(format!("Ended {}", process.name)))
+    Ok(())
+}
+
+/// End a program and what it started: exactly these, the program itself first,
+/// so that it starts nothing new. Nothing ends when Windows refuses one of them.
+pub fn end_tree(processes: &[Process]) -> Outcome {
+    let Some(root) = processes.first() else { return Err(Failure::new("Nothing to end")) };
+    if is_protected(root) {
+        return Err(Failure::new(format!("{} is part of Windows and stays", root.name)));
+    }
+    let mut held = Vec::new();
+    for process in processes.iter().filter(|p| !is_protected(p)) {
+        match grab(process) {
+            Ok(handle) => held.push((process, handle)),
+            // Already over, which is what was wanted.
+            Err(failure) if failure.code == 0 => {}
+            Err(failure) => return Err(failure),
+        }
+    }
+    if held.is_empty() {
+        return Err(gone(root));
+    }
+    let results: Vec<_> = held.iter().map(|(process, handle)| finish(process, handle)).collect();
+    results.into_iter().collect::<Result<(), _>>()?;
+    Ok(Done::new(format!("Ended {} and what it started", root.name)))
 }
 
 struct Search {
@@ -217,10 +293,36 @@ mod tests {
     }
 
     #[test]
+    fn ends_a_program_and_what_it_started() {
+        let (mut first, root) = sleeper();
+        let (mut second, child) = sleeper();
+        let (mut third, other) = sleeper();
+        // What is over, or another process by now, is passed over.
+        let reused = Process { created: other.created + 1, ..other };
+        let done = end_tree(&[root.clone(), child.clone(), reused.clone()]).unwrap();
+        assert_eq!(done.message, "Ended PING.EXE and what it started");
+        assert!(!first.wait().unwrap().success() && !second.wait().unwrap().success());
+        assert!(third.try_wait().unwrap().is_none(), "must still run");
+        assert!(end_tree(&[root, child, reused]).unwrap_err().message.contains("no longer"));
+        third.kill().unwrap();
+        third.wait().unwrap();
+    }
+
+    #[test]
+    fn a_parent_is_older_than_its_child() {
+        let process = |created, name: &str| Process { pid: 9, created, name: name.into() };
+        assert_eq!(is_parent(&process(5, "a.exe"), &process(7, "b.exe")), Some(true));
+        assert_eq!(is_parent(&process(8, "a.exe"), &process(7, "b.exe")), None, "the id was reused");
+        assert_eq!(is_parent(&process(0, "a.exe"), &process(7, "b.exe")), Some(false));
+        assert_eq!(is_parent(&process(0, "services.exe"), &process(0, "b.exe")), Some(true));
+    }
+
+    #[test]
     fn windows_itself_is_protected() {
         for (pid, name) in [(4, "System"), (900, "LSASS.exe"), (std::process::id(), "me.exe")] {
             let process = Process { pid, created: 0, name: name.into() };
             assert!(is_protected(&process) && end(&process).is_err(), "{name}");
+            assert!(end_tree(&[process]).is_err(), "{name}");
         }
     }
 }

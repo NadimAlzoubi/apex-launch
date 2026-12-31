@@ -206,6 +206,7 @@ shows its administrator prompt only for changes that need it.
 | `phone` (`send`, `receive`) | [Exchange with a phone](#phone) | `tool-phone` |
 | `remote` (`screen`) | [This PC on the phone](#this-pc-on-the-phone), with control | `tool-phone` |
 | `port 8080` | The program using a port. `Enter` copies its PID, `Tab` offers to end it | |
+| `diag chrome`, `diag 1234` | One running program on one page: its folder, rights, services, ports, what started it and what it started. `Tab` ends it, alone or with what it started. Also under `Tab` in `port`, `lock`, `net` and `svc` | |
 | `ip` | Addresses, adapters, gateway, DNS. `Enter` copies | |
 | `speed` | Download and upload now, with a graph, on every connection, with or without internet. Also in small at the top of the window; click it, or turn it off in the settings | `tool-net-live` |
 | `net` (`netstat`) | Live upload and download, busiest programs. Per-program numbers are estimates | `tool-net-live` |

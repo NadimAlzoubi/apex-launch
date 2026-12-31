@@ -5,14 +5,19 @@ use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, GetLastError, HANDLE, SYSTEMTIME};
-use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+use windows_sys::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL,
+    TOKEN_QUERY, TokenElevation, TokenIntegrityLevel,
+};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
     REG_BINARY, REG_EXPAND_SZ, REG_SZ, RegCloseKey, RegCreateKeyExW, RegEnumKeyExW, RegEnumValueW,
     RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 
 pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
@@ -84,6 +89,47 @@ pub fn is_elevated() -> bool {
         ) != 0
             && elevation.TokenIsElevated != 0
     }
+}
+
+/// How much a process may do. Windows lets none act on one with more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Rights {
+    /// Kept in a sandbox, like the pages of a browser.
+    Restricted,
+    Normal,
+    Administrator,
+    System,
+}
+
+/// `None` when Windows does not tell, as about most of its own services.
+pub fn rights(pid: u32) -> Option<Rights> {
+    let mut token = null_mut();
+    // The label, and behind it the identifier it points to.
+    let mut buffer = [0u64; 16];
+    let mut size = 0;
+    // SAFETY: handles are checked and closed; the size describes the buffer,
+    // and the identifier that Windows wrote into it is read before it goes.
+    let level = unsafe {
+        let process = Handle::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid))?;
+        if OpenProcessToken(process.0, TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        let token = Handle(token);
+        let room = size_of_val(&buffer) as u32;
+        let buffer = buffer.as_mut_ptr();
+        if GetTokenInformation(token.0, TokenIntegrityLevel, buffer.cast(), room, &mut size) == 0 {
+            return None;
+        }
+        let label = (*buffer.cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        let last = u32::from(*GetSidSubAuthorityCount(label)).checked_sub(1)?;
+        *GetSidSubAuthority(label, last)
+    };
+    Some(match level {
+        0x4000.. => Rights::System,
+        0x3000.. => Rights::Administrator,
+        0x2000.. => Rights::Normal,
+        _ => Rights::Restricted,
+    })
 }
 
 pub fn windows_folder() -> PathBuf {
@@ -463,6 +509,14 @@ mod tests {
         assert_eq!(quote("a b"), "\"a b\"");
         assert_eq!(quote(r"C:\a b\"), r#""C:\a b\\""#);
         assert_eq!(quote(r#"say "hi""#), r#""say \"hi\"""#);
+    }
+
+    #[test]
+    fn rights_of_processes() {
+        let ours = rights(std::process::id()).unwrap();
+        assert_eq!(ours >= Rights::Administrator, is_elevated());
+        assert!(Rights::System > Rights::Administrator && Rights::Administrator > Rights::Normal);
+        assert_eq!(rights(u32::MAX), None);
     }
 
     #[test]

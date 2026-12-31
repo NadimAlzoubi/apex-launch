@@ -1,5 +1,6 @@
 //! `lock`: who keeps a file or folder open, from the Windows Restart Manager.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use windows_sys::Win32::System::RestartManager::{
@@ -137,8 +138,12 @@ pub fn lock(ask: &Ask) -> Output {
     } else {
         files.push(target.clone());
     }
+    let mut listed = HashSet::new();
     let mut rows = match holders(&files) {
-        Ok(found) => found.iter().map(holder_row).collect(),
+        Ok(found) => {
+            listed.extend(found.iter().map(|h| h.process.pid));
+            found.iter().map(holder_row).collect()
+        }
         Err(code) => {
             let used = files.iter().find(|f| is_in_use(Path::new(f)));
             vec![match used {
@@ -152,7 +157,7 @@ pub fn lock(ask: &Ask) -> Output {
         // Programs that run from the folder keep it from being deleted, too.
         let inside: Vec<Row> = process::names()
             .into_iter()
-            .filter(|(pid, _)| !rows.iter().any(|r| r.detail.contains(&format!("PID {pid}"))))
+            .filter(|(pid, _)| !listed.contains(pid))
             .filter_map(|(pid, name)| {
                 let program = process::path(pid)?;
                 crate::index::is_within(&program, target).then(|| {
@@ -199,6 +204,35 @@ mod tests {
             assert!(rows.iter().any(|r| r.detail.contains(&own)), "{rows:?}");
         }
         drop(held);
+    }
+
+    /// Their ids may begin alike: 12 and 1234.
+    #[test]
+    fn every_program_that_runs_from_a_folder_is_listed() {
+        use std::os::windows::process::CommandExt;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("waits.exe");
+        std::fs::copy(os::system_program("PING.EXE"), &program).unwrap();
+        let mut running: Vec<_> = (0..12)
+            .map(|_| {
+                std::process::Command::new(&program)
+                    .args(["-n", "30", "127.0.0.1"])
+                    .creation_flags(0x0800_0000)
+                    .stdout(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        let rows = run_once(&mut lock, dir.path().to_str().unwrap(), false).rows;
+        let ids: Vec<u32> = running.iter().map(std::process::Child::id).collect();
+        for child in &mut running {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+        for id in ids {
+            let listed = rows.iter().filter(|r| r.detail.split(" · ").any(|d| d == format!("PID {id}")));
+            assert_eq!(listed.count(), 1, "{id}: {rows:?}");
+        }
     }
 
     #[test]

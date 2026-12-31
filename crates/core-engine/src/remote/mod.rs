@@ -23,7 +23,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsZoomed, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, ShowWindowAsync,
 };
 
-use crate::os;
 use crate::phone::http::json;
 use crate::windows::{self, WindowId};
 use capture::{Camera, Place, Seen, Target, Trouble, compress, is_in_front, screens};
@@ -297,9 +296,7 @@ fn show(session: &Session, goes_on: &dyn Fn() -> bool) {
 
 /// Programs started as administrator ignore the input of others.
 fn is_protected() -> bool {
-    use std::sync::LazyLock;
-    static ARE_WE: LazyLock<bool> = LazyLock::new(os::is_elevated);
-    !*ARE_WE && windows::is_elevated(windows::foreground())
+    windows::is_out_of_reach(windows::foreground())
 }
 
 /// Does what the phone says, and lets go of everything at the end.

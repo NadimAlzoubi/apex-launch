@@ -118,15 +118,18 @@ impl Indexer {
     }
 
     fn send(&self, command: Command) {
-        // Queue first, so the worker never sees a cancelled scan without a reason.
+        // Cancel first. The other way round, the worker may already have taken
+        // the command, and what gets cancelled is the scan it asked for.
+        self.shared.cancel.store(true, Ordering::SeqCst);
         let _ = self.commands.send(command);
-        self.shared.cancel.store(true, Ordering::Relaxed);
     }
 }
 
 impl Drop for Indexer {
     fn drop(&mut self) {
         self.send(Command::Shutdown);
+        // A scan may have begun in between, and nobody needs it any more.
+        self.shared.cancel.store(true, Ordering::SeqCst);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -482,6 +485,29 @@ mod tests {
         fs::create_dir(&empty).unwrap();
         indexer.configure(IndexConfig { roots: vec![empty], ..config });
         wait_until("new roots", || ready(&indexer) && indexer.index().read().is_empty());
+    }
+
+    /// A request must stop the scan before it, never the one it asks for.
+    #[test]
+    fn every_change_of_folders_is_carried_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = ["one", "two"].map(|name| {
+            let folder = dir.path().join(name);
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join(format!("{name}.txt")), "").unwrap();
+            folder
+        });
+        let config = |i: usize| IndexConfig {
+            roots: vec![folders[i % 2].clone()],
+            use_usn_journal: false,
+            ..IndexConfig::default()
+        };
+        let indexer = Indexer::start(&config(0), dir.path().join("index.bin"), || {});
+        for i in 1..150 {
+            indexer.configure(config(i));
+            let name = ["one.txt", "two.txt"][i % 2];
+            wait_until("the other folder", || ready(&indexer) && has(&indexer, name));
+        }
     }
 
     #[test]

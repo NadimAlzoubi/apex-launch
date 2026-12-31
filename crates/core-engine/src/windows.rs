@@ -79,29 +79,17 @@ fn program(window: HWND) -> String {
     }
 }
 
-/// Whether a window belongs to a program with more rights than usual. Asking
-/// for its token is refused exactly then.
+/// Whether a window belongs to a program with more rights than ours. Windows
+/// lets nothing else type or click there.
 #[cfg(feature = "tool-phone")]
-pub fn is_elevated(window: WindowId) -> bool {
-    use windows_sys::Win32::Security::TOKEN_QUERY;
-    use windows_sys::Win32::System::Threading::OpenProcessToken;
+pub fn is_out_of_reach(window: WindowId) -> bool {
+    use crate::os::{Rights, rights};
     if window == 0 {
         return false;
     }
-    // SAFETY: handles are checked and closed.
-    unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process(window as HWND));
-        if handle.is_null() {
-            return true;
-        }
-        let mut token = std::ptr::null_mut();
-        let opened = OpenProcessToken(handle, TOKEN_QUERY, &mut token) != 0;
-        if opened {
-            CloseHandle(token);
-        }
-        CloseHandle(handle);
-        !opened
-    }
+    let ours = rights(std::process::id()).unwrap_or(Rights::Normal);
+    // Those Windows tells nothing about belong to someone else.
+    rights(process(window as HWND)).map_or(ours < Rights::Administrator, |theirs| theirs > ours)
 }
 
 /// The text in the clipboard.

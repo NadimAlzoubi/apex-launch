@@ -12,6 +12,8 @@ use crate::os;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Task {
     EndProcess(Process),
+    /// A program and what it started, the program itself first.
+    EndTree(Vec<Process>),
     /// Ask its windows to close, as clicking X does.
     CloseProcess(Process),
     Service {
@@ -129,6 +131,11 @@ impl Task {
                 format!("PID {}. Unsaved work in it will be lost.", p.pid),
                 "End process",
             ),
+            Self::EndTree(all) => ask(
+                format!("End {} and what it started?", all.first().map_or("", |p| &p.name)),
+                format!("{} processes: {}. Unsaved work in them will be lost.", all.len(), named(all)),
+                "End all",
+            ),
             Self::Service { name, operation: Operation::Stop } => ask(
                 format!("Stop the service {name}?"),
                 "Services that depend on it stop as well.".into(),
@@ -202,6 +209,7 @@ impl Task {
     pub fn execute(&self) -> Outcome {
         match self {
             Self::EndProcess(p) => process::end(p),
+            Self::EndTree(all) => process::end_tree(all),
             Self::CloseProcess(p) => process::close(p),
             Self::Service { name, operation } => services::control(name, *operation),
             Self::ClearPrintQueue => services::clear_print_queue(),
@@ -232,6 +240,11 @@ impl Task {
     pub fn arguments(&self) -> Option<Vec<String>> {
         let list = |items: &[&str]| Some(items.iter().map(|s| (*s).to_owned()).collect());
         match self {
+            Self::EndTree(all) => {
+                let each =
+                    all.iter().flat_map(|p| [p.pid.to_string(), p.created.to_string(), p.name.clone()]);
+                Some(std::iter::once("end-tree".to_owned()).chain(each).collect())
+            }
             Self::EndProcess(p) => list(&["end", &p.pid.to_string(), &p.created.to_string(), &p.name]),
             Self::Service { name, operation } => list(&["service", operation.word(), name]),
             Self::ClearPrintQueue => list(&["clear-print-queue"]),
@@ -250,12 +263,17 @@ impl Task {
 
     /// The reverse. Accepts nothing but the tasks above.
     pub fn from_arguments(arguments: &[&str]) -> Option<Self> {
+        let process = |pid: &str, created: &str, name: &str| {
+            Some(Process { pid: pid.parse().ok()?, created: created.parse().ok()?, name: name.into() })
+        };
         Some(match arguments {
-            ["end", pid, created, name] => Self::EndProcess(Process {
-                pid: pid.parse().ok()?,
-                created: created.parse().ok()?,
-                name: (*name).into(),
-            }),
+            ["end", pid, created, name] => Self::EndProcess(process(pid, created, name)?),
+            ["end-tree", all @ ..] => match all.as_chunks::<3>() {
+                (all @ [_, ..], []) => {
+                    Self::EndTree(all.iter().map(|[a, b, c]| process(a, b, c)).collect::<Option<_>>()?)
+                }
+                _ => return None,
+            },
             ["service", operation, name] => {
                 Self::Service { name: (*name).into(), operation: Operation::from_word(operation)? }
             }
@@ -271,6 +289,26 @@ impl Task {
     }
 }
 
+/// `chrome.exe ×14, helper.exe`; the question has one line for it.
+fn named(all: &[Process]) -> String {
+    let mut groups: Vec<(&str, usize)> = Vec::new();
+    for process in all {
+        match groups.iter_mut().find(|(name, _)| *name == process.name) {
+            Some((_, count)) => *count += 1,
+            None => groups.push((&process.name, 1)),
+        }
+    }
+    let mut names: Vec<String> = groups
+        .iter()
+        .take(4)
+        .map(|(name, count)| if *count == 1 { (*name).to_owned() } else { format!("{name} ×{count}") })
+        .collect();
+    if groups.len() > names.len() {
+        names.push("…".into());
+    }
+    names.join(", ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,6 +322,7 @@ mod tests {
         let service = |operation| Task::Service { name: "Spooler".into(), operation };
         for task in [
             Task::EndProcess(process()),
+            Task::EndTree(vec![process()]),
             service(Operation::Stop),
             service(Operation::Restart),
             Task::ClearPrintQueue,
@@ -306,6 +345,7 @@ mod tests {
     fn administrator_tasks_survive_the_command_line() {
         for task in [
             Task::EndProcess(process()),
+            Task::EndTree(vec![process(), Process { pid: 13, ..process() }]),
             Task::Service { name: "Print Spooler".into(), operation: Operation::Restart },
             Task::ClearPrintQueue,
             Task::Clean { target: Target::WindowsTemp, size: 0 },
@@ -319,6 +359,16 @@ mod tests {
     }
 
     #[test]
+    fn the_question_names_what_ends() {
+        let named = |name: &str| Process { name: name.into(), ..process() };
+        let mut all = vec![named("a.exe"), named("b.exe"), named("a.exe")];
+        let detail = |all: &Vec<Process>| Task::EndTree(all.clone()).question().unwrap().detail;
+        assert_eq!(detail(&all), "3 processes: a.exe ×2, b.exe. Unsaved work in them will be lost.");
+        all.extend(["c", "d", "e"].map(named));
+        assert!(detail(&all).starts_with("6 processes: a.exe ×2, b.exe, c, d, …."), "{}", detail(&all));
+    }
+
+    #[test]
     fn nothing_else_runs_as_administrator() {
         assert_eq!(Task::EditHosts.arguments(), None);
         for bad in [
@@ -327,6 +377,9 @@ mod tests {
             &["service", "delete", "x"],
             &["clean", r"C:\"],
             &["end", "x", "0", "n"],
+            &["end-tree"],
+            &["end-tree", "1", "2"],
+            &["end-tree", "1", "2", "a.exe", "x", "2", "b.exe"],
         ] {
             assert_eq!(Task::from_arguments(bad), None, "{bad:?}");
         }

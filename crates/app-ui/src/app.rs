@@ -1199,6 +1199,8 @@ impl Launcher {
                 self.refresh();
             }
             Task::DeleteEmpty { .. } => self.repeat_tool(),
+            // That page is read in a moment, and what it shows has changed.
+            _ if self.tool.as_ref().is_some_and(|t| t.spec.name == "diag") => self.repeat_tool(),
             // A long search is not repeated for one change.
             _ => match self.tool.as_mut().filter(|t| t.started) {
                 Some(Running { output: Some(output), .. }) => {

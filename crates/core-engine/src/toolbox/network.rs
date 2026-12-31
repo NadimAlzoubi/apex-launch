@@ -27,17 +27,50 @@ const ESTABLISHED: u32 = 5;
 const LOOPBACK_ADAPTER: u32 = 24;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum State {
+pub(super) enum State {
     Listening,
     Connected(SocketAddr),
     Other,
 }
 
-struct Socket {
-    protocol: &'static str,
-    local: SocketAddr,
-    state: State,
+pub(super) struct Socket {
+    pub protocol: &'static str,
+    pub local: SocketAddr,
+    pub state: State,
     pid: u32,
+}
+
+impl Socket {
+    pub fn is_listening(&self) -> bool {
+        self.state == State::Listening
+    }
+
+    /// `TCP listening`, `UDP open`, …
+    pub fn describe(&self) -> String {
+        let what = match self.state {
+            State::Connected(to) => format!("connected to {to}"),
+            _ if self.protocol == "UDP" => "open".into(),
+            _ if self.local.ip().is_loopback() => "listening, this PC only".into(),
+            _ => "listening".into(),
+        };
+        format!("{} {what}", self.protocol)
+    }
+}
+
+/// What one process listens on and is connected to, in this order.
+pub(super) fn of_process(pid: u32) -> Vec<Socket> {
+    let mut seen = HashSet::new();
+    let mut found: Vec<_> = sockets()
+        .into_iter()
+        .filter(|s| s.pid == pid && s.state != State::Other)
+        // IPv4 and IPv6 are two sockets, but one answer.
+        .filter(|s| {
+            let to = if let State::Connected(to) = s.state { Some(to) } else { None };
+            seen.insert((s.protocol, s.local.port(), to))
+        })
+        .collect();
+    found.sort_by_key(|s| (!s.is_listening(), s.protocol, s.local.port()));
+    found
 }
 
 /// Rows behind a `u32` count, as the `GetExtended*Table` functions return them.
@@ -160,16 +193,10 @@ pub fn port(ask: &Ask) -> Output {
         found
             .into_iter()
             .map(|(socket, name)| {
-                let what = match socket.state {
-                    State::Connected(to) => format!("connected to {to}"),
-                    _ if socket.protocol == "UDP" => "open".into(),
-                    _ if socket.local.ip().is_loopback() => "listening, this PC only".into(),
-                    _ => "listening".into(),
-                };
-                let (pid, protocol) = (socket.pid, socket.protocol);
+                let pid = socket.pid;
                 let row = Row::new(
                     format!("{}  {name}", socket.local.port()),
-                    format!("{protocol} {what} · PID {pid}"),
+                    format!("{} · PID {pid}", socket.describe()),
                 )
                 .enter("Copy PID", Effect::Copy(pid.to_string()));
                 choices(row, &identify(pid, &name))
