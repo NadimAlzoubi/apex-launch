@@ -4,7 +4,7 @@
 
 An offline launcher, instant file search and toolbox for Windows, in one `.exe`:
 PDF tools, bulk renaming, files, scans and text between phone and PC, and the
-files, films and screen of this PC on the phone.
+drives, files, films and screen of this PC on the phone.
 Press **Alt+Space** or click the golden peak on the taskbar, type, press **Enter**.
 
 It needs no internet: no telemetry, no web results, no WebView2, no runtime to
@@ -152,6 +152,8 @@ and a page opens there, without an app:
   and pictures open in the page, and you can jump to any point of a film. What
   plays depends on the phone: MP4 nearly always, MKV sometimes, AVI and WMV
   rarely. Off until you switch on *Find files of this PC from the phone*.
+- **All drives and folders**, and everything you do with files: see
+  [Files of this PC on the phone](#files-of-this-pc-on-the-phone).
 - **Downloads**: paste the address of a file, and this PC downloads it. Follow,
   pause and continue it from the phone.
 
@@ -174,6 +176,37 @@ the page together with what helps, until it is solved:
 It looks at this PC at once, and asks the addresses nearby whether anybody is there
 after 20 seconds without a phone, or when you choose *The page does not open?*.
 Nothing is sent to the internet. What is wrong on the phone itself it cannot see.
+
+### Files of this PC on the phone
+
+Two switches on the `phone` page, both off at first, turn the tab *Files* on the
+phone into a file manager for this PC:
+
+| Switch | What the phone can do |
+| --- | --- |
+| *Show all drives and folders on the phone* | Open every drive and folder that you can open, and copy files from there |
+| *Change files from the phone* | Also copy, move, rename, delete, add folders, upload into any folder, and open files on the PC |
+
+- **Start**: drives with their free space, your folders, folders you pinned, and
+  the newest pictures and films, large files and the last 7 days.
+- **Filters**: type, size, date and hidden files. Sort by name, date, size or type.
+- **Search** in the folder, its subfolders, or inside its files. Saved indexes
+  are used here too.
+- **Look at it**: a list, or a grid with small pictures. Pictures with a swipe to
+  the next one, PDF pages, text, music, and films with speed, 10-second jumps,
+  subtitles from a `.srt` or `.vtt` file beside the film, and the place where you
+  stopped.
+- **Several at once**: press and hold, tap the others, then download them as one
+  ZIP file, copy, move or delete them. Long work shows its progress and can be
+  stopped.
+
+Deleting moves files to the Recycle Bin. Where there is none, such as on a USB or
+network drive, the phone cannot delete. Nothing is overwritten. Windows, installed
+programs, whole drives and your own main folders, such as Documents, cannot be
+changed, and programs are not started from the phone.
+
+Whoever has the link, or a trusted phone, can do all of this. Use it on a network
+that you trust, and turn the switches off when you do not need them.
 
 ### Trusted phones
 
@@ -295,7 +328,7 @@ continued. Pages that need a login in the browser do not work. The code is in
 
 The settings page (`Ctrl+,`, or the menu of the tray icon) covers the language,
 theme, colors, shortcut, start with Windows, taskbar button, preview, connections for
-downloads, search from the phone, histories and the indexed folders. Changes apply at once. Language and theme follow Windows
+downloads, what phones may do, histories and the indexed folders. Changes apply at once. Language and theme follow Windows
 until you choose one.
 
 Everything is kept in `%APPDATA%\RustyDash\config.toml`, which has comments and

@@ -22,6 +22,9 @@ pub struct Config {
     pub speed_bar: bool,
     pub download_connections: Connections,
     pub phone_search: bool,
+    pub phone_browse: bool,
+    /// Only together with `phone_browse`.
+    pub phone_change: bool,
     pub search_history: bool,
     pub appearance: Appearance,
     pub index: IndexConfig,
@@ -124,6 +127,8 @@ impl Default for Config {
             preview: true,
             speed_bar: true,
             phone_search: false,
+            phone_browse: false,
+            phone_change: false,
             download_connections: Connections::Auto,
             search_history: true,
             appearance: Appearance::default(),

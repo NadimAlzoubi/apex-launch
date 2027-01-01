@@ -8,14 +8,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use super::files::{self, Work};
 use super::http::{self, Request, answer, json};
-use super::{Order, Progress, Received, Shared};
+use super::{Order, Progress, Received, Shared, Thumbnail};
 use crate::desk::{free_name, free_place, mark_as_foreign, name_of, safe_name};
 use crate::toolbox::img2pdf::{self, Paper};
 
 const PAGE: &str = include_str!("page.html");
 const ICON: &[u8] = include_bytes!("icon.png");
-const MOST_CONNECTIONS: usize = 24;
+const MOST_CONNECTIONS: usize = 32;
 const LONGEST_TEXT: u64 = 1024 * 1024;
 const LONGEST_ADDRESS: u64 = 16 * 1024;
 const LARGEST_SCAN: u64 = 40 * 1024 * 1024;
@@ -138,19 +139,47 @@ fn handle(stream: &mut TcpStream, mut request: Request, visit: &mut Visit) {
         }
         ("GET", "icon.png") => return answer(stream, "200 OK", "image/png", ICON),
         ("GET", "state") => Ok(state(visit)),
-        ("GET", "find") => find(&request, shared),
+        ("GET", "find") => files::find(&request, shared),
+        ("GET", "places") => files::places(shared),
+        ("GET", "folder") => files::folder(&request, shared),
+        ("GET", "count") => files::count(&request, shared),
+        ("GET", "jobs") => Ok(files::jobs(shared)),
+        ("GET", "zip") => match files::zip(&request, shared, &|| visit.is_allowed()) {
+            Ok((name, zip)) => return send_zip(stream, &name, &zip, visit),
+            Err(why) => Err(why),
+        },
         ("GET", "downloads") => downloads(shared),
         ("GET", route) if route.starts_with("file/") => {
             // By number, so that no path ever comes from the phone.
             let path = number_in(route).and_then(|n| shared.offered.lock().get(n as usize).cloned());
             return send_file(stream, &request, path, None, visit);
         }
-        ("GET", route) if route.starts_with("found/") || route.starts_with("watch/") => {
-            let path = number_in(route).filter(|_| shared.host.may_search());
-            let path = path.and_then(|n| shared.found.lock().path(n));
-            let kind = path.as_deref().and_then(media_type).filter(|_| route.starts_with("watch/"));
-            let path = path.filter(|_| kind.is_some() || route.starts_with("found/"));
-            return send_file(stream, &request, path, kind, visit);
+        ("GET", route) if route.contains('/') => {
+            let path = files::by_number(shared, number_in(route));
+            let Some(path) = path else { return answer(stream, "404 Not Found", "text/plain", b"") };
+            match route.split('/').next().unwrap_or_default() {
+                "found" => return send_file(stream, &request, Some(path), None, visit),
+                "watch" => {
+                    let kind = media_type(&path);
+                    return send_file(stream, &request, kind.and(Some(path)), kind, visit);
+                }
+                "thumb" => match shared.host.thumbnail(&path).and_then(|t| picture(t, 78)) {
+                    Some((kind, data)) => return http::answer_to_keep(stream, kind, &data),
+                    None => return answer(stream, "404 Not Found", "text/plain", b""),
+                },
+                "subtitle" => {
+                    let text = files::web_subtitles(&path).unwrap_or_default();
+                    return answer(stream, "200 OK", "text/vtt; charset=utf-8", text.as_bytes());
+                }
+                "words" => files::text(&path),
+                "subtitles" => files::subtitles(&path, shared),
+                "pages" => pages(&path, shared),
+                "page" => match page(route, &request, &path, shared) {
+                    Ok((kind, data)) => return http::answer_to_keep(stream, kind, &data),
+                    Err(why) => Err(why),
+                },
+                _ => return answer(stream, "404 Not Found", "text/plain", b""),
+            }
         }
         ("POST", "trust") => trust(&request, visit),
         ("POST", "download") => done(order_download(stream, &mut request, visit)),
@@ -158,6 +187,13 @@ fn handle(stream: &mut TcpStream, mut request: Request, visit: &mut Visit) {
         ("POST", "text") => done(receive_text(stream, &mut request, visit)),
         ("POST", "scan") => done(receive_scan(stream, &mut request, visit)),
         ("POST", "pdf") => done(make_pdf(&request, shared)),
+        ("POST", "make") => done(files::make_folder(&request, shared)),
+        ("POST", "rename") => done(files::rename(&request, shared)),
+        ("POST", "open") => done(files::open(&request, shared)),
+        ("POST", "copy") => files::begin(Work::Copy, &request, shared),
+        ("POST", "move") => files::begin(Work::Move, &request, shared),
+        ("POST", "delete") => files::begin(Work::Delete, &request, shared),
+        ("POST", "stop") => done(files::stop(&request, shared)),
         _ => return answer(stream, "404 Not Found", "text/plain", b""),
     };
     match result {
@@ -201,32 +237,95 @@ fn may_be_trusted(visit: &Visit) -> bool {
         && trust.network(visit.address).is_some_and(|n| trust.allows(&n))
 }
 
-fn find(request: &Request, shared: &Shared) -> Result<String, String> {
-    if !shared.host.may_search() {
-        return Err("Search is switched off on the computer".into());
+/// JPEG, or PNG when something shines through.
+fn picture(small: Thumbnail, quality: u8) -> Option<(&'static str, Vec<u8>)> {
+    use image::{DynamicImage, ImageFormat, RgbaImage, codecs::jpeg::JpegEncoder};
+    let is_solid = small.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
+    let picture = DynamicImage::ImageRgba8(RgbaImage::from_raw(small.width, small.height, small.rgba)?);
+    let mut data = std::io::Cursor::new(Vec::new());
+    if is_solid {
+        picture.to_rgb8().write_with_encoder(JpegEncoder::new_with_quality(&mut data, quality)).ok()?;
+        return Some(("image/jpeg", data.into_inner()));
     }
-    let text = request.parameter("q").unwrap_or_default();
-    let mut found = Vec::new();
-    for path in shared.host.find(&text) {
-        // The index may be a moment behind.
-        let Some(size) = std::fs::metadata(&path).ok().filter(|m| m.is_file()).map(|m| m.len()) else {
-            continue;
-        };
-        let kind = media_type(&path).map_or("", |k| k.split('/').next().unwrap_or_default());
-        let folder = path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        found.push(format!(
-            "{{\"id\":{},\"name\":{},\"folder\":{},\"size\":{size},\"kind\":\"{kind}\"}}",
-            shared.found.lock().number(&path),
-            json(&name_of(&path)),
-            json(&folder),
-        ));
+    picture.write_to(&mut data, ImageFormat::Png).ok()?;
+    Some(("image/png", data.into_inner()))
+}
+
+/// How many pages a PDF file has, and their shapes.
+#[cfg(feature = "tool-pdf")]
+fn pages(path: &Path, shared: &Shared) -> Result<String, String> {
+    const MOST: u32 = 3000;
+    let pdf = open_pdf(path, shared)?;
+    let shapes = (0..pdf.count().min(MOST)).map(|page| {
+        let (width, height) = pdf.size(page);
+        format!("{:.3}", height / width.max(1.0))
+    });
+    Ok(format!("[{}]", shapes.collect::<Vec<_>>().join(",")))
+}
+
+#[cfg(not(feature = "tool-pdf"))]
+fn pages(_: &Path, _: &Shared) -> Result<String, String> {
+    Err("Not available".into())
+}
+
+/// `page/12/3/…?w=900`: the third page with this width.
+#[cfg(feature = "tool-pdf")]
+fn page(
+    route: &str,
+    request: &Request,
+    path: &Path,
+    shared: &Shared,
+) -> Result<(&'static str, Vec<u8>), String> {
+    let page = route.split('/').nth(2).and_then(|n| n.parse().ok()).ok_or("Which page?")?;
+    let width = request.parameter("w").and_then(|w| w.parse().ok()).unwrap_or(1000u32);
+    let image = open_pdf(path, shared)?.page(page, width.clamp(100, 3000))?;
+    let (width, height) = image.dimensions();
+    picture(Thumbnail { width, height, rgba: image.into_raw() }, 85).ok_or_else(|| "Not available".into())
+}
+
+#[cfg(not(feature = "tool-pdf"))]
+fn page(_: &str, _: &Request, _: &Path, _: &Shared) -> Result<(&'static str, Vec<u8>), String> {
+    Err("Not available".into())
+}
+
+/// Kept until another one is opened, since every page is asked for alone.
+#[cfg(feature = "tool-pdf")]
+fn open_pdf(path: &Path, shared: &Shared) -> Result<Arc<crate::desk::pdf::render::Renderer>, String> {
+    const LARGEST: u64 = 400 * 1024 * 1024;
+    let facts = std::fs::metadata(path).map_err(|_| "It does not exist any more")?;
+    let changed = facts.modified().ok();
+    let mut open = shared.pdf.lock();
+    if let Some(pdf) = open.as_ref().filter(|p| p.path == path && p.changed == changed) {
+        return Ok(pdf.pages.clone());
     }
-    Ok(format!("[{}]", found.join(",")))
+    if facts.len() > LARGEST {
+        return Err("Too large".into());
+    }
+    let pages = Arc::new(crate::desk::pdf::render::Renderer::open(path)?);
+    *open = Some(super::OpenPdf { path: path.into(), changed, pages: pages.clone() });
+    Ok(pages)
+}
+
+fn send_zip(stream: &mut TcpStream, name: &str, zip: &super::zip::Zip, visit: &Visit) {
+    let more = format!("Content-Disposition: attachment; filename*=UTF-8''{}\r\n", http::encode(name));
+    let head = http::head("200 OK", "application/zip", zip.length(), &more);
+    let mut out = std::io::BufWriter::with_capacity(256 * 1024, stream);
+    let mut last: Option<Instant> = None;
+    let mut goes_on = || {
+        if last.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+            last = Some(Instant::now());
+            crate::os::stay_awake();
+            visit.touch();
+        }
+        visit.is_allowed()
+    };
+    // Cut short, the phone sees from the length that something is missing.
+    let _ = out.write_all(head.as_bytes()).and_then(|()| zip.write(&mut out, &mut goes_on));
 }
 
 /// What a phone may show in the page instead of saving it. No SVG, which can
 /// contain a program.
-fn media_type(path: &Path) -> Option<&'static str> {
+pub(super) fn media_type(path: &Path) -> Option<&'static str> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
     Some(match &*extension {
         "mp4" | "m4v" => "video/mp4",
@@ -319,11 +418,13 @@ fn state(visit: &Visit) -> String {
     let pc = std::env::var("COMPUTERNAME").unwrap_or_default();
     let files = files.collect::<Vec<_>>().join(",");
     format!(
-        "{{\"pc\":{},\"files\":[{files}],\"text\":{},\"screen\":{},\"search\":{},\"downloads\":{},\"trust\":{}}}",
+        "{{\"pc\":{},\"files\":[{files}],\"text\":{},\"screen\":{},\"search\":{},\"browse\":{},\"change\":{},\"downloads\":{},\"trust\":{}}}",
         json(&pc),
         json(&shared.text.lock()),
         shared.remote.load(Ordering::Relaxed),
         shared.host.may_search(),
+        shared.host.may_browse(),
+        shared.host.may_browse() && shared.host.may_change(),
         shared.host.has_downloads(),
         may_be_trusted(visit),
     )
@@ -432,9 +533,14 @@ fn body(
 fn receive_file(stream: &mut TcpStream, request: &mut Request, visit: &Visit) -> Result<(), String> {
     let shared = visit.shared;
     let name = safe_name(&request.parameter("name").unwrap_or_default());
-    std::fs::create_dir_all(&shared.inbox).map_err(|e| format!("Not saved: {e}"))?;
+    let folder = if request.parameter("to").is_some() {
+        files::target(request, shared)?
+    } else {
+        std::fs::create_dir_all(&shared.inbox).map_err(|e| format!("Not saved: {e}"))?;
+        shared.inbox.clone()
+    };
     // Under another name until it is complete.
-    let part = free_name(&shared.inbox, &format!("{name}.{:?}", std::thread::current().id()), "part");
+    let part = free_name(&folder, &format!("{name}.{:?}", std::thread::current().id()), "part");
     let mut file =
         File::options().write(true).create_new(true).open(&part).map_err(|e| format!("Not saved: {e}"))?;
     let result = body(stream, request, u64::MAX, &mut file, visit);
@@ -442,7 +548,7 @@ fn receive_file(stream: &mut TcpStream, request: &mut Request, visit: &Visit) ->
     let place = result.and_then(|()| {
         mark_as_foreign(&part);
         let _alone = shared.received.lock();
-        let place = free_place(&shared.inbox, &name);
+        let place = free_place(&folder, &name);
         std::fs::rename(&part, &place).map_err(|e| format!("Not saved: {e}"))?;
         Ok(place)
     });

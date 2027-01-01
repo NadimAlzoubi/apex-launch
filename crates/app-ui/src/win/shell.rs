@@ -294,10 +294,33 @@ pub fn pick_files(owner: WindowId, many: bool, kinds: Option<(&str, &str)>) -> V
 /// Where browsers save files.
 #[cfg(any(feature = "tool-phone", feature = "tool-download"))]
 pub fn downloads() -> Option<PathBuf> {
-    use windows::Win32::UI::Shell::{FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    own_folder(&windows::Win32::UI::Shell::FOLDERID_Downloads)
+}
+
+/// Where Windows has the user's folders now; they can be moved.
+#[cfg(feature = "tool-phone")]
+pub fn own_folders() -> Vec<(&'static str, PathBuf)> {
+    use windows::Win32::UI::Shell::{
+        FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
+        FOLDERID_Videos,
+    };
+    let folders = [
+        ("desktop", FOLDERID_Desktop),
+        ("downloads", FOLDERID_Downloads),
+        ("documents", FOLDERID_Documents),
+        ("pictures", FOLDERID_Pictures),
+        ("videos", FOLDERID_Videos),
+        ("music", FOLDERID_Music),
+    ];
+    folders.iter().filter_map(|(key, id)| Some((*key, own_folder(id)?))).collect()
+}
+
+#[cfg(any(feature = "tool-phone", feature = "tool-download"))]
+fn own_folder(id: &windows::core::GUID) -> Option<PathBuf> {
+    use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath};
     // SAFETY: the path is copied and freed.
     unsafe {
-        let path = SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None).ok()?;
+        let path = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
         let text = path.to_string().ok();
         CoTaskMemFree(Some(path.as_ptr().cast()));
         text.map(PathBuf::from)

@@ -40,6 +40,10 @@ pub enum Field {
     Connections,
     #[cfg(feature = "tool-phone")]
     PhoneSearch,
+    #[cfg(feature = "tool-phone")]
+    PhoneBrowse,
+    #[cfg(feature = "tool-phone")]
+    PhoneChange,
     History,
     Clipboard,
     Results,
@@ -120,6 +124,14 @@ pub fn entries(config: &Config) -> Vec<Entry> {
         ),
         #[cfg(feature = "tool-phone")]
         of(Field::PhoneSearch, "Find files of this PC from the phone", Control::Switch(config.phone_search)),
+        #[cfg(feature = "tool-phone")]
+        of(
+            Field::PhoneBrowse,
+            "Show all drives and folders on the phone",
+            Control::Switch(config.phone_browse),
+        ),
+        #[cfg(feature = "tool-phone")]
+        of(Field::PhoneChange, "Change files from the phone", Control::Switch(config.phone_change)),
         of(Field::History, "Remember searches", Control::Switch(config.search_history)),
         of(
             Field::Clipboard,
@@ -179,6 +191,17 @@ pub fn change(config: &mut Config, field: Field, change: Change) {
         }
         #[cfg(feature = "tool-phone")]
         Field::PhoneSearch => config.phone_search = !config.phone_search,
+        #[cfg(feature = "tool-phone")]
+        Field::PhoneBrowse => {
+            config.phone_browse = !config.phone_browse;
+            // Without the folders there is nothing to change.
+            config.phone_change &= config.phone_browse;
+        }
+        #[cfg(feature = "tool-phone")]
+        Field::PhoneChange => {
+            config.phone_change = !config.phone_change;
+            config.phone_browse |= config.phone_change;
+        }
         Field::History => config.search_history = !config.search_history,
         Field::Clipboard => config.clipboard.enabled = !config.clipboard.enabled,
         Field::Results => {

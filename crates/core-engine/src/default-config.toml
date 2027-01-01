@@ -28,6 +28,11 @@ download_connections = "auto"
 
 # Let a connected phone find, play and copy the indexed files of this PC.
 phone_search = false
+# Let it see all drives and folders and copy files from there.
+phone_browse = false
+# Let it also copy, move, rename and delete (to the Recycle Bin) files there, and
+# open them on this PC. Only together with phone_browse.
+phone_change = false
 
 # Remember searches that led to something, for Ctrl+H.
 search_history = true

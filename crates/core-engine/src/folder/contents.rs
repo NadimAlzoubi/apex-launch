@@ -333,7 +333,7 @@ fn document_parts(name: &str) -> Option<&'static [&'static str]> {
 }
 
 /// The XML files whose name starts with one of `parts`.
-fn unzip(zip: &[u8], parts: &[&str]) -> Vec<Vec<u8>> {
+pub(crate) fn unzip(zip: &[u8], parts: &[&str]) -> Vec<Vec<u8>> {
     let u16_at = |at: usize| zip.get(at..at + 2).map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])));
     let u32_at =
         |at: usize| zip.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);

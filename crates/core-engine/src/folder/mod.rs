@@ -27,6 +27,8 @@ use crate::filters::Kind;
 use crate::index::{self, Hit};
 use crate::os;
 use contents::{Place, Text};
+#[cfg(feature = "tool-phone")]
+pub(crate) use query::dos_time;
 use query::{Conditions, Matcher};
 pub use query::{Order, Query, What, date};
 use saved::{Library, Saved};

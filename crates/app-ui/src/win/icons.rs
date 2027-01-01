@@ -111,6 +111,20 @@ pub fn prepare_thread() {
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
 }
 
+/// For a thread that loads an image only now and then.
+#[cfg(feature = "tool-phone")]
+pub fn with_com<T>(work: impl FnOnce() -> T) -> T {
+    // SAFETY: every successful start is paired with an end on this thread, and
+    // nothing of COM outlives `work`.
+    let started = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let result = work();
+    if started.is_ok() {
+        // SAFETY: see above.
+        unsafe { windows::Win32::System::Com::CoUninitialize() };
+    }
+    result
+}
+
 fn load(item: &str) -> Option<ColorImage> {
     image(item, SIZE_PIXELS, SIIGBF_ICONONLY)
 }

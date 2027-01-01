@@ -57,6 +57,7 @@ tool-phone = [
     "windows/Win32_NetworkManagement_WindowsFirewall",
     "windows-sys/Win32_Storage_Xps",
     "windows-sys/Win32_System_DataExchange",
+    "windows-sys/Win32_System_Diagnostics_Debug",
     "windows-sys/Win32_System_Memory",
     "windows-sys/Win32_UI_Input_KeyboardAndMouse",
 ]

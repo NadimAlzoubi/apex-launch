@@ -234,6 +234,12 @@ impl FolderTab {
         }
     }
 
+    /// The saved indexes, which the phone uses too.
+    #[cfg(feature = "tool-phone")]
+    pub fn library(&self) -> Arc<Library> {
+        self.library.clone()
+    }
+
     pub fn recent(&mut self) -> &[String] {
         self.recent.get_or_insert_with(|| {
             let text = std::fs::read_to_string(&self.recent_file).unwrap_or_default();

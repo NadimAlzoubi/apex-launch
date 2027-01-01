@@ -8,14 +8,16 @@
 //!
 //! The connection is not encrypted.
 
+mod files;
 mod firewall;
 pub(crate) mod http;
 mod network;
 mod obstacle;
 mod serve;
 mod trust;
+mod zip;
 
-use std::collections::VecDeque;
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,6 +27,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{RecvTimeoutError, Sender, bounded};
 use parking_lot::Mutex;
 
+use crate::folder::Query;
 use crate::os;
 use crate::toolbox::network::adapters;
 use crate::toolbox::qr;
@@ -39,8 +42,8 @@ const OPEN_FOR: Duration = Duration::from_secs(15 * 60);
 const GONE_AFTER: Duration = Duration::from_secs(8);
 /// Windows says when a network changes; this is for what it leaves out.
 const LOOK_EVERY: Duration = Duration::from_secs(120);
-/// Search results that a phone can still ask for.
-const MOST_FOUND: usize = 1000;
+/// Files and folders that a phone can still ask for.
+const MOST_FOUND: usize = 200_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Received {
@@ -75,6 +78,24 @@ pub enum Order {
     Resume(u64),
 }
 
+/// What was found so far below one folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Looked {
+    pub paths: Vec<PathBuf>,
+    pub is_running: bool,
+    /// Files and folders looked at.
+    pub seen: usize,
+    /// Why the folder cannot be read at all.
+    pub problem: Option<String>,
+}
+
+/// A small picture of a file, four bytes per pixel.
+pub struct Thumbnail {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
 /// The program around the server. Everything is called from other threads.
 pub trait Host: Send + Sync {
     /// There is news: see [`Phone::take_news`], for example.
@@ -83,9 +104,34 @@ pub trait Host: Send + Sync {
     fn may_search(&self) -> bool {
         false
     }
+    /// The user allows phones to see every drive and folder.
+    fn may_browse(&self) -> bool {
+        false
+    }
+    /// … and to change what is there.
+    fn may_change(&self) -> bool {
+        false
+    }
     /// Files that fit, the best first.
-    fn find(&self, _text: &str) -> Vec<PathBuf> {
+    fn find(&self, _text: &str, _most: usize) -> Vec<PathBuf> {
         Vec::new()
+    }
+    /// Look below one folder. Answers soon, and goes on: with `again`, more of
+    /// the same question is wanted.
+    fn look(&self, _query: Query, _again: bool) -> Result<Looked, String> {
+        Err("Not available".into())
+    }
+    /// The user's own folders: `desktop`, `documents`, `downloads`, `pictures`,
+    /// `videos`, `music`.
+    fn places(&self) -> Vec<(&'static str, PathBuf)> {
+        Vec::new()
+    }
+    fn thumbnail(&self, _path: &Path) -> Option<Thumbnail> {
+        None
+    }
+    /// Open a file or folder on the screen of this PC.
+    fn open(&self, _path: &Path) -> Result<(), String> {
+        Err("Not available".into())
     }
     fn has_downloads(&self) -> bool {
         false
@@ -120,25 +166,47 @@ struct Session {
 #[derive(Default)]
 struct Found {
     last: u64,
-    files: VecDeque<(u64, PathBuf)>,
+    /// With whether it came from the index, which more phones may use.
+    paths: HashMap<u64, (Arc<Path>, bool)>,
+    numbers: HashMap<Arc<Path>, u64>,
 }
 
 impl Found {
-    fn number(&mut self, path: &Path) -> u64 {
-        if let Some((number, _)) = self.files.iter().find(|(_, p)| p == path) {
+    fn number(&mut self, path: &Path, is_indexed: bool) -> u64 {
+        if let Some(number) = self.numbers.get(path) {
+            if let Some(known) = self.paths.get_mut(number) {
+                known.1 |= is_indexed;
+            }
             return *number;
         }
         self.last += 1;
-        self.files.push_back((self.last, path.into()));
-        if self.files.len() > MOST_FOUND {
-            self.files.pop_front();
+        let path: Arc<Path> = path.into();
+        self.numbers.insert(path.clone(), self.last);
+        self.paths.insert(self.last, (path, is_indexed));
+        // Numbers follow each other, so this is the oldest one.
+        if let Some(oldest) = self.last.checked_sub(MOST_FOUND as u64)
+            && let Some((path, _)) = self.paths.remove(&oldest)
+        {
+            self.numbers.remove(&path);
         }
         self.last
     }
 
-    fn path(&self, number: u64) -> Option<PathBuf> {
-        self.files.iter().find(|(n, _)| *n == number).map(|(_, path)| path.clone())
+    fn get(&self, number: u64) -> Option<(Arc<Path>, bool)> {
+        self.paths.get(&number).cloned()
     }
+
+    fn is_indexed(&self, path: &Path) -> bool {
+        self.numbers.get(path).and_then(|n| self.paths.get(n)).is_some_and(|(_, is_indexed)| *is_indexed)
+    }
+}
+
+/// The PDF file that is being read on the phone.
+#[cfg(feature = "tool-pdf")]
+struct OpenPdf {
+    path: PathBuf,
+    changed: Option<std::time::SystemTime>,
+    pages: Arc<crate::desk::pdf::render::Renderer>,
 }
 
 /// What the server threads work with.
@@ -162,6 +230,9 @@ pub(crate) struct Shared {
     /// How many of them have been announced.
     announced: AtomicUsize,
     found: Mutex<Found>,
+    jobs: Mutex<Vec<Arc<files::Job>>>,
+    #[cfg(feature = "tool-pdf")]
+    pdf: Mutex<Option<OpenPdf>>,
     /// The last sign of life from any phone.
     seen: Mutex<Option<Instant>>,
     connections: AtomicUsize,
@@ -305,6 +376,9 @@ impl Phone {
             received: Mutex::default(),
             announced: AtomicUsize::new(0),
             found: Mutex::default(),
+            jobs: Mutex::default(),
+            #[cfg(feature = "tool-pdf")]
+            pdf: Mutex::default(),
             seen: Mutex::default(),
             connections: AtomicUsize::new(0),
             remote: AtomicBool::new(false),

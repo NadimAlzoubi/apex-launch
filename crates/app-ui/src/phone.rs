@@ -1,21 +1,15 @@
 //! The page that connects a phone: a QR code, files and text in both
 //! directions. The server behind it is `core_engine::phone`.
 
-use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use core_engine::desk::name_of;
-use core_engine::filters::{self, Kind};
-use core_engine::keyboard;
 use core_engine::phone::{
-    Device, Host, Network, Obstacle, Phone, Received, Trust, addresses, obstacles_around, obstacles_here,
+    Device, Network, Obstacle, Phone, Received, Trust, addresses, obstacles_around, obstacles_here,
 };
-#[cfg(feature = "tool-download")]
-use core_engine::phone::{Loading, Order, Progress};
 use core_engine::toolbox::Task;
 use eframe::egui::{self, Key, Modifiers, Rect, Sense, Ui, pos2, vec2};
 
@@ -26,7 +20,7 @@ use crate::edit::Edit;
 use crate::i18n::{self, tr};
 use crate::ink::{Ink, Side, Symbol};
 use crate::panes::draw_switch;
-use crate::search::Shared;
+use crate::phone_host::Program;
 use crate::text::{Font, Style, sanitize};
 use crate::theme;
 use crate::view::{Look, draw_picture, draw_scrollbar, text_field, wheel_over};
@@ -42,101 +36,6 @@ const PATIENCE: Duration = Duration::from_secs(20);
 const HERE_EVERY: Duration = Duration::from_secs(5);
 const AROUND_EVERY: Duration = Duration::from_secs(45);
 const CODE: f32 = 236.0;
-/// As many as anybody scrolls through on a phone.
-const MOST_FOUND: usize = 60;
-const FILES: [Kind; 8] = [
-    Kind::Pdf,
-    Kind::Document,
-    Kind::Code,
-    Kind::Image,
-    Kind::Audio,
-    Kind::Video,
-    Kind::Archive,
-    Kind::Other,
-];
-
-/// What phones may use of this program.
-struct Program {
-    shared: Arc<Shared>,
-    #[cfg(feature = "tool-download")]
-    downloads: Arc<crate::downloads::Downloads>,
-    changed: Box<dyn Fn() + Send + Sync>,
-}
-
-impl Host for Program {
-    fn changed(&self) {
-        (self.changed)();
-    }
-
-    fn may_search(&self) -> bool {
-        self.shared.phone_search.load(Ordering::Relaxed)
-    }
-
-    fn find(&self, text: &str) -> Vec<PathBuf> {
-        let search = |text: &str| -> Vec<PathBuf> {
-            let (mut filter, words) = filters::parse(text);
-            if filter.is_empty() {
-                filter.kinds = FILES.into();
-            }
-            let index = self.shared.indexer.index().read();
-            let hits = index.search(&words, &filter, MOST_FOUND, &HashMap::new());
-            let files = hits.into_iter().filter(|h| !matches!(h.kind, Kind::App | Kind::Folder));
-            files.map(|h| h.path.into()).collect()
-        };
-        let found = search(text);
-        if !found.is_empty() {
-            return found;
-        }
-        // Typed with the wrong keyboard, as in the window.
-        let (kinds, words) = match text.split_once(": ") {
-            Some((kind, words)) => (format!("{kind}: "), words),
-            None => (String::new(), text),
-        };
-        let others = keyboard::other_layout(words).into_iter();
-        others.map(|words| search(&(kinds.clone() + &words))).find(|f| !f.is_empty()).unwrap_or_default()
-    }
-
-    #[cfg(feature = "tool-download")]
-    fn has_downloads(&self) -> bool {
-        true
-    }
-
-    #[cfg(feature = "tool-download")]
-    fn downloads(&self) -> Option<Vec<Loading>> {
-        use core_engine::download::{State, title};
-        self.downloads.engine();
-        let views = self.downloads.views().into_iter().map(|view| Loading {
-            id: view.id,
-            name: title(&view),
-            progress: match &view.state {
-                State::Paused | State::Cancelled => Progress::Paused,
-                State::Finished => Progress::Finished,
-                State::Failed(error) => Progress::Failed(error.to_string()),
-                _ => Progress::Active,
-            },
-            done: view.done,
-            size: view.size,
-            speed: view.speed,
-        });
-        Some(views.collect())
-    }
-
-    #[cfg(feature = "tool-download")]
-    fn download(&self, order: Order) -> Result<(), String> {
-        match order {
-            Order::Start(url) => self.downloads.start(url, None).map(|_| ()),
-            Order::Pause(id) => {
-                self.downloads.engine().pause(id);
-                Ok(())
-            }
-            Order::Resume(id) => {
-                self.downloads.engine().resume(id);
-                Ok(())
-            }
-        }
-    }
-}
-
 /// What is wrong, and what helps.
 fn explain(obstacle: &Obstacle) -> (String, &'static str) {
     const FIREWALL: &str = "Allow RustyDash once; Windows asks for your permission";
@@ -280,15 +179,16 @@ impl Launcher {
         }
         let inbox = shell::downloads().ok_or("The Downloads folder was not found")?.join("RustyDash");
         let (reports, wake) = (self.reports.clone(), ctx.clone());
-        let program = Program {
-            shared: self.shared.clone(),
+        let program = Program::new(
+            self.shared.clone(),
+            self.folder.library(),
             #[cfg(feature = "tool-download")]
-            downloads: self.downloads.clone(),
-            changed: Box::new(move || {
+            self.downloads.clone(),
+            move || {
                 let _ = reports.send(Event::PhoneNews);
                 wake.request_repaint();
-            }),
-        };
+            },
+        );
         let phones = Arc::new(Phone::new(inbox, i18n::is_arabic(), trust(), Box::new(program))?);
         self.phones = Some(phones.clone());
         Ok(phones)
@@ -667,6 +567,22 @@ impl Launcher {
                 self.save_settings(ui.ctx(), |config| config.phone_search = !is_on);
             }
             y += 46.0;
+            let browses = self.config.phone_browse;
+            let label = tr("Show all drives and folders on the phone");
+            let tip = "The phone can open and copy every file that you can open, but not change it";
+            if self.switch_row(ui, ink, (area, row_at(y)), &label, tip, browses) {
+                self.save_settings(ui.ctx(), |config| config.phone_browse = !browses);
+            }
+            y += 46.0;
+            if browses {
+                let is_on = self.config.phone_change;
+                let label = tr("Change files from the phone");
+                let tip = "Copy, move, rename, delete to the Recycle Bin, and open on this PC";
+                if self.switch_row(ui, ink, (area, row_at(y)), &label, tip, is_on) {
+                    self.save_settings(ui.ctx(), |config| config.phone_change = !is_on);
+                }
+                y += 46.0;
+            }
             y = self.draw_trust(ui, ink, area, y, &server, link.network.as_ref()) + 14.0;
         }
         heading(self, &mut y, "Text for the phone");

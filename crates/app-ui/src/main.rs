@@ -16,6 +16,8 @@ mod pages;
 mod panes;
 #[cfg(feature = "tool-phone")]
 mod phone;
+#[cfg(feature = "tool-phone")]
+mod phone_host;
 mod preview;
 mod search;
 mod settings;

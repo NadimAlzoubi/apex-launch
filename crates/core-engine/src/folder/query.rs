@@ -195,10 +195,10 @@ fn day_start(year: u16, month: u16, day: u16) -> Option<u64> {
     ok.then(|| number(universal))
 }
 
-/// `2026-12-24`, or nothing for "unknown".
-pub fn date(modified: u64) -> String {
+/// On this PC's clock; `None` for "unknown".
+fn moment(modified: u64) -> Option<SYSTEMTIME> {
     if modified == 0 {
-        return String::new();
+        return None;
     }
     let time = FILETIME { dwLowDateTime: modified as u32, dwHighDateTime: (modified >> 32) as u32 };
     let (mut local, mut parts) = (FILETIME::default(), SYSTEMTIME::default());
@@ -206,7 +206,21 @@ pub fn date(modified: u64) -> String {
     let ok = unsafe {
         FileTimeToLocalFileTime(&time, &mut local) != 0 && FileTimeToSystemTime(&local, &mut parts) != 0
     };
-    if ok { format!("{:04}-{:02}-{:02}", parts.wYear, parts.wMonth, parts.wDay) } else { String::new() }
+    ok.then_some(parts)
+}
+
+/// `2026-12-24`, or nothing for "unknown".
+pub fn date(modified: u64) -> String {
+    let date = moment(modified).map(|t| format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay));
+    date.unwrap_or_default()
+}
+
+/// Date and time as in a ZIP file, which begins with 1980.
+#[cfg(feature = "tool-phone")]
+pub(crate) fn dos_time(modified: u64) -> u32 {
+    let Some(t) = moment(modified).filter(|t| (1980..2108).contains(&t.wYear)) else { return 0x21 << 16 };
+    let date = u32::from(t.wYear - 1980) << 9 | u32::from(t.wMonth) << 5 | u32::from(t.wDay);
+    date << 16 | u32::from(t.wHour) << 11 | u32::from(t.wMinute) << 5 | u32::from(t.wSecond / 2)
 }
 
 /// How names are compared. Cheap to clone per worker thread.

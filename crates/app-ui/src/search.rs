@@ -28,9 +28,9 @@ pub struct Shared {
     pub changed: Arc<AtomicBool>,
     /// Whether the window is open, so that nothing is drawn for a hidden one.
     pub on_screen: Arc<AtomicBool>,
-    /// Phones may search, too.
+    /// What phones may do.
     #[cfg(feature = "tool-phone")]
-    pub phone_search: AtomicBool,
+    pub phone: crate::phone_host::Permits,
 }
 
 /// What Tab cycles through.
@@ -604,7 +604,7 @@ mod tests {
             changed: Arc::default(),
             on_screen: Arc::default(),
             #[cfg(feature = "tool-phone")]
-            phone_search: AtomicBool::new(false),
+            phone: crate::phone_host::Permits::default(),
         };
         while shared.indexer.index().read().len() < 2 {
             std::thread::sleep(std::time::Duration::from_millis(5));

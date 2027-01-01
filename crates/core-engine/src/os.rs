@@ -426,21 +426,50 @@ pub fn quote(argument: &str) -> String {
     out
 }
 
-/// Room for more files where this folder is.
-#[cfg(any(feature = "tool-bench", feature = "tool-download"))]
-pub fn free_bytes(path: &std::path::Path) -> u64 {
+/// Room for more files where this folder is, and the size of that drive.
+#[cfg(any(feature = "tool-bench", feature = "tool-download", feature = "tool-phone"))]
+pub fn room(path: &std::path::Path) -> (u64, u64) {
     let path = wide(&path.to_string_lossy());
-    let mut free = 0;
+    let (mut free, mut size) = (0, 0);
     // SAFETY: the path is NUL-terminated.
     unsafe {
         windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
             path.as_ptr(),
             &mut free,
-            null_mut(),
+            &mut size,
             null_mut(),
         )
     };
-    free
+    (free, size)
+}
+
+/// Room for more files where this folder is.
+#[cfg(any(feature = "tool-bench", feature = "tool-download"))]
+pub fn free_bytes(path: &std::path::Path) -> u64 {
+    room(path).0
+}
+
+/// Move a file or a folder to the Recycle Bin.
+#[cfg(any(feature = "tool-dupes", feature = "tool-phone"))]
+pub fn recycle(path: &std::path::Path) -> bool {
+    use windows_sys::Win32::UI::Shell::{
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING,
+        SHFILEOPSTRUCTW, SHFileOperationW,
+    };
+    // A list of names, ended by an empty one.
+    let mut from = wide(&path.to_string_lossy());
+    from.push(0);
+    let mut operation = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE,
+        pFrom: from.as_ptr(),
+        // Still warns when a drive has no Recycle Bin.
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING)
+            as u16,
+        ..Default::default()
+    };
+    // SAFETY: `from` is doubly NUL-terminated and outlives the call.
+    let code = unsafe { SHFileOperationW(&mut operation) };
+    code == 0 && operation.fAnyOperationsAborted == 0
 }
 
 /// Let a file have holes. Without this, Windows writes zeros over everything

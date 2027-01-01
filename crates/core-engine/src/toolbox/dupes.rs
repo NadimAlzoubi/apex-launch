@@ -6,10 +6,6 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use rayon::prelude::*;
-use windows_sys::Win32::UI::Shell::{
-    FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING,
-    SHFILEOPSTRUCTW, SHFileOperationW,
-};
 
 use super::task::Outcome;
 use super::{Ask, Done, Effect, Failure, Output, Row, Task, Tone, walk};
@@ -164,21 +160,8 @@ pub fn recycle(file: &Path, twin: &Path) -> Outcome {
     if file == twin || !same_content(file, twin).unwrap_or(false) {
         return Err(Failure::new("Kept: no other identical copy exists any more"));
     }
-    // A list of names, ended by an empty one.
-    let mut from = os::wide(&file.to_string_lossy());
-    from.push(0);
-    let mut operation = SHFILEOPSTRUCTW {
-        wFunc: FO_DELETE,
-        pFrom: from.as_ptr(),
-        // Still warns when a drive has no Recycle Bin.
-        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING)
-            as u16,
-        ..Default::default()
-    };
-    // SAFETY: `from` is doubly NUL-terminated and outlives the call.
-    let code = unsafe { SHFileOperationW(&mut operation) };
     let name = file.file_name().unwrap_or_default().to_string_lossy();
-    if code != 0 || operation.fAnyOperationsAborted != 0 {
+    if !os::recycle(file) {
         return Err(Failure::new(format!("{name} could not be moved to the Recycle Bin")));
     }
     Ok(Done::new(format!("Moved {name} to the Recycle Bin")))

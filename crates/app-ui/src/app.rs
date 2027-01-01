@@ -212,8 +212,10 @@ impl Launcher {
             changed,
             on_screen,
             #[cfg(feature = "tool-phone")]
-            phone_search: AtomicBool::new(config.phone_search),
+            phone: crate::phone_host::Permits::default(),
         });
+        #[cfg(feature = "tool-phone")]
+        shared.phone.set(&config);
         shared.indexer.set_active(false);
         load_apps(&shared);
 
@@ -1478,7 +1480,7 @@ impl Launcher {
         i18n::set_language(config.language);
         #[cfg(feature = "tool-phone")]
         {
-            self.shared.phone_search.store(config.phone_search, Ordering::Relaxed);
+            self.shared.phone.set(&config);
             if let Some(phones) = &self.phones {
                 phones.set_arabic(i18n::is_arabic());
             }

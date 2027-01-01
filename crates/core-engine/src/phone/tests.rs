@@ -6,10 +6,14 @@ use super::serve::part_of;
 use super::*;
 use crate::desk::safe_name;
 
-/// A program with three files, one of them not indexed.
+/// A program with some indexed files.
+#[derive(Default)]
 struct Program {
     files: Vec<PathBuf>,
     may_search: Arc<AtomicBool>,
+    may_browse: Arc<AtomicBool>,
+    may_change: Arc<AtomicBool>,
+    places: Vec<(&'static str, PathBuf)>,
     orders: Arc<Mutex<Vec<Order>>>,
 }
 
@@ -18,8 +22,30 @@ impl Host for Program {
         self.may_search.load(Ordering::Relaxed)
     }
 
-    fn find(&self, text: &str) -> Vec<PathBuf> {
+    fn may_browse(&self) -> bool {
+        self.may_browse.load(Ordering::Relaxed)
+    }
+
+    fn may_change(&self) -> bool {
+        self.may_change.load(Ordering::Relaxed)
+    }
+
+    fn places(&self) -> Vec<(&'static str, PathBuf)> {
+        self.places.clone()
+    }
+
+    fn find(&self, text: &str, _: usize) -> Vec<PathBuf> {
         self.files.iter().filter(|f| f.to_string_lossy().contains(text)).cloned().collect()
+    }
+
+    fn look(&self, query: Query, again: bool) -> Result<Looked, String> {
+        assert_eq!(query.text, "video: size:5-1152921504606846976 date:7d film");
+        Ok(Looked { paths: self.files.clone(), is_running: !again, seen: 3, problem: None })
+    }
+
+    fn thumbnail(&self, path: &Path) -> Option<Thumbnail> {
+        let alpha = if path.extension()? == "png" { 0 } else { 255 };
+        Some(Thumbnail { width: 2, height: 1, rgba: [1, 2, 3, alpha].repeat(2) })
     }
 
     fn has_downloads(&self) -> bool {
@@ -39,7 +65,7 @@ impl Host for Program {
 }
 
 fn quiet() -> Box<dyn Host> {
-    Box::new(Program { files: Vec::new(), may_search: Arc::default(), orders: Arc::default() })
+    Box::new(Program::default())
 }
 
 fn home() -> Network {
@@ -270,7 +296,7 @@ fn files_of_the_pc_are_found_and_played() {
     std::fs::write(&files[0], "0123456789").unwrap();
     std::fs::write(&files[1], "<svg/>").unwrap();
     let may_search = Arc::new(AtomicBool::new(false));
-    let program = Program { files: files.to_vec(), may_search: may_search.clone(), orders: Arc::default() };
+    let program = Program { files: files.to_vec(), may_search: may_search.clone(), ..Program::default() };
     let phone = start_with(dir.path(), Box::new(program));
     assert!(get(&phone, "find?q=film").0.contains("400"));
     may_search.store(true, Ordering::Relaxed);
@@ -279,11 +305,19 @@ fn files_of_the_pc_are_found_and_played() {
         found.contains(r#""id":1,"name":"film 1.mp4""#) && found.contains(r#""kind":"video""#),
         "{found}"
     );
-    let (_, found) = get(&phone, "find?q=");
+    assert!(get(&phone, "find?q=").1.contains(r#""list":[]"#));
+    let (_, found) = get(&phone, "find?q=.");
     assert!(
         found.contains(r#""id":1,"#) && found.contains(r#""id":2,"#) && !found.contains("gone"),
         "{found}"
     );
+    let (_, found) = get(&phone, "find?q=.&min=7&days=1&sort=large");
+    assert!(found.contains(r#""id":1,"#) && !found.contains(r#""id":2,"#), "{found}");
+    assert!(get(&phone, "find?q=.&max=7").1.contains(r#""id":2,"#));
+    // Only what is indexed, and nothing else.
+    for closed in ["places", "folder?path=C:%5C", "find?q=a&path=C:%5C"] {
+        assert!(get(&phone, closed).0.contains("400"), "{closed}");
+    }
 
     // As a player asks for it.
     let part = |range: &str| {
@@ -304,11 +338,195 @@ fn files_of_the_pc_are_found_and_played() {
     assert!(get(&phone, "found/1").0.contains("404") && get(&phone, "watch/1").0.contains("404"));
 }
 
+/// A phone that may do everything in `dir/files`.
+fn open_to_all(dir: &Path) -> (Phone, Arc<AtomicBool>, PathBuf) {
+    let root = dir.join("files");
+    std::fs::create_dir_all(root.join("desk").join("عقود")).unwrap();
+    std::fs::write(root.join("desk").join("عقود").join("a.txt"), "first").unwrap();
+    std::fs::write(root.join("film.mp4"), "0123456789").unwrap();
+    std::fs::write(root.join("film.ar.srt"), "1\n00:00:01,500 --> 00:00:02,000\nمرحبا\n").unwrap();
+    std::fs::write(root.join("run.bat"), "").unwrap();
+    let on = || Arc::new(AtomicBool::new(true));
+    let may_change = on();
+    let program = Program {
+        may_browse: on(),
+        may_change: may_change.clone(),
+        places: vec![("desktop", root.join("desk"))],
+        files: vec![root.join("film.mp4")],
+        ..Program::default()
+    };
+    (start_with(dir, Box::new(program)), may_change, root)
+}
+
+fn path_in(target: &str, path: &Path) -> String {
+    target.to_owned() + &http::encode(&path.to_string_lossy())
+}
+
+/// The number of an item in a list.
+fn id_of(list: &str, name: &str) -> u64 {
+    let (before, _) =
+        list.split_once(&format!(",\"name\":\"{name}\"")).unwrap_or_else(|| panic!("{name}: {list}"));
+    before.rsplit(':').next().unwrap().parse().unwrap()
+}
+
+fn wait_for_jobs(phone: &Phone) -> String {
+    for _ in 0..400 {
+        let (_, jobs) = get(phone, "jobs");
+        if !jobs.contains("\"active\"") {
+            return jobs;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("still working");
+}
+
+#[test]
+fn folders_are_shown_on_the_phone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (phone, _, root) = open_to_all(dir.path());
+    let (_, places) = get(&phone, "places");
+    assert!(places.contains("\"key\":\"desktop\"") && places.contains("\"path\":\"C:\\\\\""), "{places}");
+    let (_, list) = get(&phone, &path_in("folder?path=", &root));
+    assert!(list.contains("\"kind\":\"folder\"") && list.contains("\"change\":true"), "{list}");
+    assert!(list.contains("\"name\":\"run.bat\",\"kind\":\"code\""), "{list}");
+    let film = id_of(&list, "film.mp4");
+    assert_eq!(get(&phone, &format!("watch/{film}")).1, "0123456789");
+    // Neither servers nor devices, and no way around it.
+    for wrong in
+        [r"\\server\share", r"\\?\C:\", r"\\.\C:\", "", "x", r"C:\gone-4711", r"C:\Windows\win.ini:x"]
+    {
+        let (head, _) = get(&phone, &format!("folder?path={}", http::encode(wrong)));
+        assert!(head.contains("400"), "{wrong}");
+    }
+
+    let thumb = |name: &str| get(&phone, &format!("thumb/{}/1", id_of(&list, name))).0;
+    assert!(thumb("film.mp4").contains("image/jpeg") && thumb("film.mp4").contains("max-age"));
+    let (_, subtitles) = get(&phone, &format!("subtitles/{film}"));
+    assert!(subtitles.contains("\"name\":\"ar\""), "{subtitles}");
+    let number: String = subtitles.chars().filter(char::is_ascii_digit).collect();
+    let (_, text) = get(&phone, &format!("subtitle/{number}"));
+    assert!(text.starts_with("WEBVTT\n\n1\n00:00:01.500 --> 00:00:02.000\nمرحبا"), "{text}");
+
+    let (_, inner) = get(&phone, &path_in("folder?path=", &root.join("desk").join("عقود")));
+    assert!(get(&phone, &format!("words/{}", id_of(&inner, "a.txt"))).1.contains("first"));
+    let look = path_in("find?q=film&kind=video&min=5&days=7&path=", &root);
+    assert!(get(&phone, &look).1.contains("\"busy\":true"));
+    assert!(get(&phone, &format!("{look}&again=1")).1.contains("\"busy\":false"));
+
+    let ids = format!("{},{film}", id_of(&list, "desk"));
+    let (_, count) = get(&phone, &format!("count?ids={ids}"));
+    assert!(count.contains("\"files\":2,\"folders\":2,\"size\":15"), "{count}");
+    let (head, zip) = ask(&phone, &format!("GET /{{t}}/zip?ids={ids} HTTP/1.1\r\n\r\n"), b"");
+    assert!(head.contains(&format!("Content-Length: {}", zip.len())) && head.contains("files%20"), "{head}");
+    let text = String::from_utf8_lossy(&zip);
+    assert!(text.contains("desk/عقود/a.txt") && text.contains("first") && !text.contains("NOT INCLUDED"));
+    assert!(get(&phone, "zip?ids=99999").0.contains("400"));
+}
+
+#[test]
+fn files_are_changed_from_the_phone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (phone, may_change, root) = open_to_all(dir.path());
+    let list = |folder: &Path| get(&phone, &path_in("folder?path=", folder)).1;
+    let here = list(&root);
+    let (film, desk, bat) = (id_of(&here, "film.mp4"), id_of(&here, "desk"), id_of(&here, "run.bat"));
+    let inner = id_of(&list(&root.join("desk")), "عقود");
+
+    assert!(post(&phone, &path_in("make?name=New%3F&to=", &root), b"").contains("200"));
+    let new = root.join("New_");
+    assert!(new.is_dir() && post(&phone, &path_in("make?name=New_&to=", &root), b"").contains("400"));
+    assert!(post(&phone, &path_in("file?name=..%5Cup.txt&to=", &new), b"sent").contains("200"));
+    assert_eq!(std::fs::read(new.join("up.txt")).unwrap(), b"sent");
+
+    // Copying twice keeps both.
+    for _ in 0..2 {
+        let target = path_in(&format!("copy?ids={film},{inner}&to="), &new);
+        assert!(post(&phone, &target, b"").contains("200"));
+        assert!(!wait_for_jobs(&phone).contains("failed"));
+    }
+    for name in ["film.mp4", "film (2).mp4", "عقود/a.txt", "عقود (2)/a.txt"] {
+        assert!(new.join(name).is_file(), "{name}");
+    }
+    assert!(post(&phone, &path_in(&format!("move?ids={film}&to="), &root), b"").contains("400"));
+    assert!(post(&phone, &path_in(&format!("move?ids={film}&to="), &new), b"").contains("200"));
+    wait_for_jobs(&phone);
+    assert!(new.join("film (3).mp4").is_file() && !root.join("film.mp4").exists());
+
+    assert!(post(&phone, &format!("rename?ids={bat}&name=film.ar.srt"), b"").contains("400"));
+    assert!(post(&phone, &format!("rename?ids={bat}&name=RUN.bat"), b"").contains("200"));
+    assert!(list(&root).contains("RUN.bat"));
+    // The desktop itself stays, and so does what is around it.
+    for target in
+        [format!("rename?ids={desk}&name=x"), format!("delete?ids={desk}"), format!("open?ids={bat}")]
+    {
+        assert!(post(&phone, &target, b"").contains("400"), "{target}");
+    }
+    let into = path_in(&format!("copy?ids={desk}&to="), &root.join("desk").join("عقود"));
+    assert!(post(&phone, &into, b"").contains("400"));
+    let windows = PathBuf::from(std::env::var("SystemRoot").unwrap());
+    let drive = get(&phone, &path_in("folder?path=", windows.parent().unwrap())).1;
+    for name in [windows.file_name().unwrap().to_str().unwrap(), "Users"] {
+        let target = format!("rename?ids={}&name=x", id_of(&drive, name));
+        assert!(post(&phone, &target, b"").contains("400"), "{name}");
+    }
+    assert!(post(&phone, &path_in("make?name=x&to=", &windows.join("Temp")), b"").contains("400"));
+
+    may_change.store(false, Ordering::Relaxed);
+    for target in [
+        path_in("make?name=y&to=", &root),
+        path_in("file?name=y&to=", &root),
+        format!("rename?ids={bat}&name=y"),
+        format!("delete?ids={bat}"),
+        path_in(&format!("copy?ids={bat}&to="), &root),
+    ] {
+        assert!(post(&phone, &target, b"").contains("400"), "{target}");
+    }
+    assert!(list(&root).contains("\"change\":false"));
+}
+
+#[test]
+fn a_switch_turned_off_also_closes_what_was_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.txt");
+    let other = dir.path().join("b.txt");
+    std::fs::write(&file, "1").unwrap();
+    std::fs::write(&other, "2").unwrap();
+    let (may_search, may_browse) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(true)));
+    let program = Program {
+        files: vec![file],
+        may_search: may_search.clone(),
+        may_browse: may_browse.clone(),
+        ..Program::default()
+    };
+    let phone = start_with(dir.path(), Box::new(program));
+    let list = get(&phone, &path_in("folder?path=", dir.path())).1;
+    let (a, b) = (id_of(&list, "a.txt"), id_of(&list, "b.txt"));
+    assert_eq!(id_of(&get(&phone, "find?q=a.txt").1, "a.txt"), a);
+    may_browse.store(false, Ordering::Relaxed);
+    assert_eq!(get(&phone, &format!("found/{a}")).1, "1");
+    assert!(get(&phone, &format!("found/{b}")).0.contains("404"));
+    may_search.store(false, Ordering::Relaxed);
+    assert!(get(&phone, &format!("found/{a}")).0.contains("404"));
+}
+
+#[test]
+fn old_numbers_are_forgotten_in_order() {
+    let mut found = Found::default();
+    let first = found.number(Path::new("0"), false);
+    for n in 1..=MOST_FOUND {
+        found.number(Path::new(&n.to_string()), false);
+    }
+    assert!(found.get(first).is_none() && found.paths.len() == MOST_FOUND);
+    assert_eq!(found.numbers.len(), MOST_FOUND);
+    let second = found.number(Path::new("1"), true);
+    assert!(second == first + 1 && found.get(second).unwrap().1);
+}
+
 #[test]
 fn downloads_are_started_from_the_phone() {
     let dir = tempfile::tempdir().unwrap();
     let orders = Arc::new(Mutex::new(Vec::new()));
-    let program = Program { files: Vec::new(), may_search: Arc::default(), orders: orders.clone() };
+    let program = Program { orders: orders.clone(), ..Program::default() };
     let phone = start_with(dir.path(), Box::new(program));
     let (_, list) = get(&phone, "downloads");
     assert!(list.contains(r#""why":"The \"file\" is gone","done":5,"size":null,"speed":7"#), "{list}");

@@ -134,9 +134,20 @@ pub fn json(text: &str) -> String {
 
 /// The head of an answer. `more` are further lines, each with its `\r\n`.
 pub fn head(status: &str, kind: &str, length: u64, more: &str) -> String {
+    let more = format!("Cache-Control: no-store\r\n{more}");
+    any_head(status, kind, length, &more)
+}
+
+/// For a picture whose address changes when the picture does.
+pub fn answer_to_keep(to: &mut TcpStream, kind: &str, body: &[u8]) {
+    let head = any_head("200 OK", kind, body.len() as u64, "Cache-Control: private, max-age=604800\r\n");
+    let _ = to.write_all(head.as_bytes()).and_then(|()| to.write_all(body)).and_then(|()| to.flush());
+}
+
+fn any_head(status: &str, kind: &str, length: u64, more: &str) -> String {
     format!(
         "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {length}\r\nConnection: close\r\n\
-         Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\
+         X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\
          X-Frame-Options: DENY\r\n{more}\r\n"
     )
 }
