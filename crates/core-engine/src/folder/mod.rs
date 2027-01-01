@@ -3,11 +3,14 @@
 //! The folder is read once, and every letter typed after that is answered from
 //! memory. Results appear while reading is still going on. Nothing runs before
 //! the first question, and the memory is freed soon after the last one.
+//!
+//! A folder with a saved index is not read first: see `saved`.
 
 pub mod contents;
 mod forms;
 mod pdf;
 mod query;
+pub mod saved;
 mod walk;
 
 use std::cmp::Reverse;
@@ -21,11 +24,12 @@ use rayon::prelude::*;
 
 use crate::browse;
 use crate::filters::Kind;
-use crate::index::Hit;
+use crate::index::{self, Hit};
 use crate::os;
 use contents::{Place, Text};
 use query::{Conditions, Matcher};
 pub use query::{Order, Query, What, date};
+use saved::{Library, Saved};
 use walk::{Catalog, Running, Walk, join};
 
 /// Entries compared before looking whether something else is wanted.
@@ -59,7 +63,13 @@ pub struct Status {
 }
 
 enum Command {
-    Ask { generation: u64, query: Query, reload: bool },
+    Ask {
+        generation: u64,
+        query: Query,
+        reload: bool,
+    },
+    /// Make a saved index of this folder.
+    Save(String),
     Rest,
 }
 
@@ -77,16 +87,26 @@ pub fn root(input: &str) -> Option<String> {
 pub struct FolderSearch {
     commands: Option<Sender<Command>>,
     on_reply: OnReply,
+    library: Arc<Library>,
 }
 
 impl FolderSearch {
-    pub fn new(on_reply: impl Fn(Reply) + Send + Sync + 'static) -> Self {
-        Self { commands: None, on_reply: Arc::new(on_reply) }
+    pub fn new(library: Arc<Library>, on_reply: impl Fn(Reply) + Send + Sync + 'static) -> Self {
+        Self { commands: None, on_reply: Arc::new(on_reply), library }
     }
 
     /// Search, replacing the previous question. `reload` reads the folder again.
     pub fn ask(&mut self, generation: u64, query: Query, reload: bool) {
-        let mut command = Command::Ask { generation, query, reload };
+        self.send(Command::Ask { generation, query, reload });
+    }
+
+    /// Make a saved index of this folder. What was read of it so far is used,
+    /// and it goes on behind a hidden window.
+    pub fn save(&mut self, root: &str) {
+        self.send(Command::Save(root.into()));
+    }
+
+    fn send(&mut self, mut command: Command) {
         if let Some(commands) = &self.commands {
             match commands.send(command) {
                 Ok(()) => return,
@@ -97,13 +117,15 @@ impl FolderSearch {
         let (sender, receiver) = unbounded();
         let _ = sender.send(command);
         self.commands = Some(sender);
-        let on_reply = self.on_reply.clone();
+        let (on_reply, library) = (self.on_reply.clone(), self.library.clone());
         std::thread::Builder::new()
             .name("folder search".into())
             .spawn(move || {
                 Worker {
                     commands: receiver,
                     on_reply,
+                    library,
+                    seen: None,
                     loaded: None,
                     loading: None,
                     job: None,
@@ -125,10 +147,13 @@ impl FolderSearch {
 struct Worker {
     commands: Receiver<Command>,
     on_reply: OnReply,
+    library: Arc<Library>,
+    /// The saved index that was last considered for the folder.
+    seen: Option<Saved>,
     /// Answers questions, and may still be growing.
-    loaded: Option<Running>,
+    loaded: Option<Arc<Running>>,
     /// A newer reading of the same folder, which replaces it when complete.
-    loading: Option<Running>,
+    loading: Option<Arc<Running>>,
     job: Option<Job>,
     /// The last finished question, asked again after a reload.
     answered: Option<(u64, Query)>,
@@ -182,8 +207,15 @@ impl Worker {
                 }
                 Ok(Command::Ask { generation, query, reload }) => {
                     // Things may have changed while the window was closed.
-                    self.ask(generation, query, reload || resting);
+                    self.ask(generation, query, reload, resting);
                     resting = false;
+                }
+                Ok(Command::Save(root)) => {
+                    let running = self
+                        .loaded
+                        .clone()
+                        .filter(|w| w.0.root == root && w.0.subfolders && w.0.problem.lock().is_none());
+                    self.library.create(&root, running);
                 }
                 Err(RecvTimeoutError::Timeout) if !resting => self.step(),
                 Err(_) => return,
@@ -191,16 +223,37 @@ impl Worker {
         }
     }
 
-    fn ask(&mut self, generation: u64, query: Query, reload: bool) {
-        let fits = |w: &Running| w.0.root == query.root && w.0.subfolders == query.subfolders;
+    fn ask(&mut self, generation: u64, query: Query, reload: bool, rested: bool) {
+        let fits = |w: &Arc<Running>| w.0.root == query.root && w.0.subfolders == query.subfolders;
+        let start = || Some(Arc::new(Walk::start(query.root.clone(), query.subfolders)));
         self.loading.take_if(|w| !fits(w));
         // A folder that could not be read is tried again.
-        let usable = self.loaded.as_ref().is_some_and(|w| fits(w) && w.0.problem.lock().is_none());
+        let mut usable = self.loaded.as_ref().is_some_and(|w| fits(w) && w.0.problem.lock().is_none());
+        // One folder alone is read faster than an index of it.
+        let saved = if query.subfolders { self.library.covering(&query.root) } else { None };
+        if let Some(saved) = &saved
+            && (!usable || self.seen.as_ref() != Some(saved))
+            && let Some(walk) = self.library.open(saved, &query.root)
+        {
+            self.loaded = Some(Arc::new(walk));
+            usable = true;
+        }
+        self.seen = saved;
         if !usable {
-            self.loaded = Some(Walk::start(query.root.clone(), query.subfolders));
+            self.loaded = start();
             self.loading = None;
-        } else if reload && self.loading.is_none() {
-            self.loading = Some(Walk::start(query.root.clone(), query.subfolders));
+        } else if let Some(saved) = &self.seen {
+            // The index is renewed in its own time; only this part is, if the
+            // folder is somewhere below.
+            if !reload {
+                self.library.refresh(saved);
+            } else if saved.relative(&query.root).is_empty() {
+                self.library.update(saved.id);
+            } else if self.loading.is_none() {
+                self.loading = start();
+            }
+        } else if (reload || rested) && self.loading.is_none() {
+            self.loading = start();
         }
         self.job = Some(Job::new(generation, query));
     }
@@ -209,6 +262,15 @@ impl Worker {
         if self.loading.as_ref().is_some_and(|w| w.0.is_done()) {
             // Unless the server has gone away in the meantime.
             if let Some(new) = self.loading.take().filter(|w| w.0.problem.lock().is_none()) {
+                if let Some(saved) = self
+                    .seen
+                    .clone()
+                    .filter(|s| index::is_within(&new.0.root, &s.root) && !s.relative(&new.0.root).is_empty())
+                    && new.0.subfolders
+                    && new.0.lost().is_none()
+                {
+                    self.library.replace(saved, new.clone());
+                }
                 self.loaded = Some(new);
                 if let Some(job) = &mut self.job {
                     job.restart();
@@ -557,6 +619,7 @@ mod tests {
     }
 
     struct Asked {
+        library: Arc<Library>,
         search: FolderSearch,
         replies: Receiver<Reply>,
         generation: u64,
@@ -564,11 +627,36 @@ mod tests {
 
     impl Asked {
         fn new() -> Self {
+            Self::with(&std::env::temp_dir().join("rustydash no indexes"))
+        }
+
+        /// With saved indexes in this folder.
+        fn with(indexes: &Path) -> Self {
             let (sender, replies) = unbounded();
-            let search = FolderSearch::new(move |reply| {
+            let library = Library::new(indexes.into(), || {});
+            let search = FolderSearch::new(library.clone(), move |reply| {
                 let _ = sender.send(reply);
             });
-            Self { search, replies, generation: 0 }
+            Self { library, search, replies, generation: 0 }
+        }
+
+        /// The next thing that is reported about an index.
+        fn event(&self) -> saved::Event {
+            let start = Instant::now();
+            loop {
+                if let Some(event) = self.library.events().pop() {
+                    return event;
+                }
+                assert!(start.elapsed() < Duration::from_secs(20), "no news");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        fn save(&mut self, root: &Path) -> Saved {
+            let root = super::root(root.to_str().unwrap()).unwrap();
+            self.search.save(&root);
+            assert!(matches!(self.event(), saved::Event::Ready { is_new: true, .. }));
+            self.library.covering(&root).unwrap()
         }
 
         fn last(&mut self, query: Query, reload: bool) -> Reply {
@@ -671,6 +759,120 @@ mod tests {
         asked.search.rest();
         asked.last(query(dir.path(), "newcomer"), false);
         assert_eq!(asked.wait().hits.len(), 0);
+    }
+
+    #[test]
+    fn a_saved_index_answers_without_reading() {
+        let (dir, indexes) = (sample(), tempfile::tempdir().unwrap());
+        let mut asked = Asked::with(indexes.path());
+        assert_eq!(asked.names(query(dir.path(), "budget")).len(), 2);
+        let saved = asked.save(dir.path());
+        assert_eq!((saved.items, saved.relative(&saved.root)), (10, ""));
+        // Another start of the program, and something it was not told about.
+        fs::write(dir.path().join("Reports/budget new.txt"), "").unwrap();
+        let mut asked = Asked::with(indexes.path());
+        assert_eq!(asked.library.list().len(), 1);
+        let reply = asked.last(query(dir.path(), "budget"), false);
+        assert_eq!((reply.hits.len(), reply.status.items), (2, 10), "as it was saved");
+        assert!(reply.hits[0].path.starts_with(dir.path().to_str().unwrap()));
+        let largest = asked.last(query(dir.path(), "size:>200kb"), false);
+        assert_eq!(largest.hits[0].detail.split("  ·  ").nth(1), Some("293 KB"), "sizes are saved too");
+        // A folder below is answered from it as well, as if it were alone.
+        let below = asked.last(query(&dir.path().join("reports"), "budget"), false);
+        assert_eq!((below.hits.len(), below.status.items), (2, 5));
+        assert!(below.hits.iter().any(|h| h.path.ends_with(r"reports\2026\budget.pdf")));
+        assert!(below.hits.iter().any(|h| h.detail.starts_with("2026  ·  ")));
+        // Without subfolders the disk is asked.
+        let alone = Query { subfolders: false, ..query(&dir.path().join("Reports"), "budget") };
+        assert_eq!(asked.names(alone).len(), 2);
+        // And files are always read as they are now.
+        fs::write(dir.path().join("readme.txt"), "nothing special here, but longer").unwrap();
+        let inside = |text: &str| Query { contents: true, ..query(dir.path(), text) };
+        assert_eq!(asked.last(inside("special"), false).hits.len(), 1);
+    }
+
+    #[test]
+    fn a_saved_index_is_renewed() {
+        let (dir, indexes) = (sample(), tempfile::tempdir().unwrap());
+        let mut asked = Asked::with(indexes.path());
+        let saved = asked.save(dir.path());
+        assert_eq!(asked.names(query(dir.path(), "newcomer")).len(), 0);
+        fs::write(dir.path().join("Reports/newcomer.txt"), "").unwrap();
+        asked.last(query(dir.path(), "newcomer"), true);
+        assert!(matches!(asked.event(), saved::Event::Ready { is_new: false, items: 11, .. }));
+        // The same question, now that there is something new.
+        assert_eq!(asked.names(query(dir.path(), "newcomer")), ["newcomer.txt"]);
+
+        // Only the folder below is read again, and lands in the same index.
+        let below = dir.path().join("Reports");
+        fs::write(below.join("2026/second newcomer.txt"), "").unwrap();
+        fs::write(dir.path().join("empty/third newcomer.txt"), "").unwrap();
+        fs::remove_file(below.join("newcomer.txt")).unwrap();
+        let version = asked.library.version();
+        asked.last(query(&below, "newcomer"), true);
+        assert_eq!(asked.wait().hits[0].name, "second newcomer.txt");
+        let start = Instant::now();
+        while asked.library.version() == version && start.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut later = Asked::with(indexes.path());
+        assert_eq!(later.names(query(dir.path(), "newcomer")), ["second newcomer.txt"]);
+        assert_eq!(later.names(query(dir.path(), "budget 2026")), ["budget.pdf"]);
+        assert_eq!(later.library.get(saved.id).unwrap().items, 11);
+    }
+
+    #[test]
+    fn indexes_are_separate_and_can_be_deleted() {
+        let (one, two, indexes) = (sample(), sample(), tempfile::tempdir().unwrap());
+        let mut asked = Asked::with(indexes.path());
+        let whole = asked.save(one.path());
+        let other = asked.save(two.path());
+        let part = asked.save(&one.path().join("Reports"));
+        assert_eq!(asked.library.list().len(), 3);
+        // The closest one counts.
+        assert_eq!(asked.library.covering(&part.root).map(|s| s.id), Some(part.id));
+        asked.library.delete(part.id).unwrap();
+        assert_eq!(asked.library.covering(&part.root).map(|s| s.id), Some(whole.id));
+        asked.library.delete(whole.id).unwrap();
+        assert_eq!(asked.library.covering(&part.root), None);
+        assert_eq!(fs::read_dir(indexes.path()).unwrap().count(), 1);
+        assert!(asked.library.get(other.id).is_some());
+        // Searching goes on, and the files themselves are all there.
+        assert_eq!(asked.names(query(one.path(), "budget")).len(), 2);
+    }
+
+    #[test]
+    fn a_folder_that_is_away_keeps_its_index() {
+        let (dir, indexes) = (sample(), tempfile::tempdir().unwrap());
+        let mut asked = Asked::with(indexes.path());
+        let (here, away) = (dir.path().join("Reports"), dir.path().join("away"));
+        let saved = asked.save(&here);
+        fs::rename(&here, &away).unwrap();
+        let mut asked = Asked::with(indexes.path());
+        asked.last(query(&here, "budget"), true);
+        assert!(matches!(asked.event(), saved::Event::Failed { is_new: false, .. }));
+        assert_eq!(asked.names(query(&here, "budget")).len(), 2);
+        assert_eq!(asked.library.get(saved.id).unwrap().items, saved.items);
+        // Nothing is kept of a folder that was never there.
+        asked.search.save(r"C:\rustydash no such folder");
+        assert!(matches!(asked.event(), saved::Event::Failed { is_new: true, .. }));
+        assert_eq!(asked.library.list().len(), 1);
+    }
+
+    #[test]
+    fn a_damaged_index_is_not_used() {
+        let (dir, indexes) = (sample(), tempfile::tempdir().unwrap());
+        Asked::with(indexes.path()).save(dir.path());
+        let file = fs::read_dir(indexes.path()).unwrap().next().unwrap().unwrap().path();
+        let mut bytes = fs::read(&file).unwrap();
+        let middle = bytes.len() - 60;
+        bytes[middle] ^= 0x55;
+        fs::write(&file, bytes).unwrap();
+        fs::write(indexes.path().join("0000-1.new"), "left behind").unwrap();
+        let mut asked = Asked::with(indexes.path());
+        assert_eq!(asked.names(query(dir.path(), "budget")).len(), 2);
+        assert!(asked.library.list().is_empty());
+        assert_eq!(fs::read_dir(indexes.path()).unwrap().count(), 0);
     }
 
     #[test]

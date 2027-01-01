@@ -8,8 +8,10 @@
 //!
 //! The connection is not encrypted.
 
+mod firewall;
 pub(crate) mod http;
 mod network;
+mod obstacle;
 mod serve;
 mod trust;
 
@@ -28,6 +30,7 @@ use crate::toolbox::network::adapters;
 use crate::toolbox::qr;
 use crate::toolbox::{Done, Failure, Picture};
 pub use network::Network;
+pub use obstacle::{Obstacle, obstacles_around, obstacles_here};
 pub use trust::{Device, Trust};
 
 /// Nobody leaves a door open for the whole day by accident.
@@ -176,14 +179,17 @@ struct Door {
 }
 
 impl Door {
-    fn open(shared: &Arc<Shared>, address: Ipv4Addr, port: u16, is_trusted: bool) -> std::io::Result<Self> {
-        let listener = TcpListener::bind((address, port))?;
+    /// For trusted phones, or for a code with `only` this address. Either way
+    /// it listens at every address, so that it survives when one goes and
+    /// comes back, and can always be closed. `serve` sorts the connections.
+    fn open(shared: &Arc<Shared>, only: Option<Ipv4Addr>, port: u16) -> std::io::Result<Self> {
+        let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))?;
         let place = listener.local_addr()?;
         let stopped = Arc::new(AtomicBool::new(false));
         let (shared, flag) = (shared.clone(), stopped.clone());
         std::thread::Builder::new()
             .name("phone".into())
-            .spawn(move || serve::listen(&listener, &shared, &flag, is_trusted))?;
+            .spawn(move || serve::listen(&listener, &shared, &flag, only))?;
         Ok(Self { place, stopped })
     }
 }
@@ -192,10 +198,7 @@ impl Drop for Door {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Relaxed);
         // Wake the thread that waits for a connection.
-        let mut place = self.place;
-        if place.ip().is_unspecified() {
-            place.set_ip(Ipv4Addr::LOCALHOST.into());
-        }
+        let place = SocketAddr::from((Ipv4Addr::LOCALHOST, self.place.port()));
         std::thread::spawn(move || TcpStream::connect_timeout(&place, Duration::from_secs(2)));
     }
 }
@@ -212,9 +215,7 @@ impl Shared {
             *door = None;
             *self.trouble.lock() = None;
         } else if door.is_none() {
-            // At every address, so that it survives when one goes and comes
-            // back. The connections are sorted out one by one.
-            match Door::open(this, Ipv4Addr::UNSPECIFIED, self.trust.port(), true) {
+            match Door::open(this, None, self.trust.port()) {
                 Ok(new) => (*door, *self.trouble.lock()) = (Some(new), None),
                 Err(e) => *self.trouble.lock() = Some(format!("Trusted phones cannot connect: {e}")),
             }
@@ -229,14 +230,27 @@ pub struct Phone {
     is_over: Arc<AtomicBool>,
 }
 
-/// Addresses of this PC that a phone could reach, the most likely one first.
-pub fn addresses() -> Vec<(Ipv4Addr, String)> {
+fn is_cable(kind: u32) -> bool {
+    kind == 6
+}
+
+fn is_wireless(kind: u32) -> bool {
+    kind == 71
+}
+
+/// The address this PC reaches the internet from.
+fn usual_way() -> Option<IpAddr> {
     // Asks Windows which way it would go; nothing is sent.
     let usual = UdpSocket::bind("0.0.0.0:0").and_then(|s| {
         s.connect("192.0.2.1:9")?;
         s.local_addr()
     });
-    let usual = usual.ok().map(|a| a.ip());
+    usual.ok().map(|a| a.ip())
+}
+
+/// Addresses of this PC that a phone could reach, the most likely one first.
+pub fn addresses() -> Vec<(Ipv4Addr, String)> {
+    let usual = usual_way();
     let mut found = Vec::new();
     for adapter in adapters() {
         for (address, _) in &adapter.addresses {
@@ -256,9 +270,7 @@ pub fn addresses() -> Vec<(Ipv4Addr, String)> {
 /// Cable and Wi-Fi with a router come first. A VPN takes over the usual way
 /// to the internet, but no phone is behind it.
 fn distance(kind: u32, has_router: bool, is_usual: bool) -> (bool, bool, bool) {
-    const CABLE: u32 = 6;
-    const WIRELESS: u32 = 71;
-    (!matches!(kind, CABLE | WIRELESS), !has_router, !is_usual)
+    (!is_cable(kind) && !is_wireless(kind), !has_router, !is_usual)
 }
 
 /// 16 characters without those that look alike.
@@ -329,9 +341,9 @@ impl Phone {
 
     /// Make a new code for one address of this PC.
     pub fn open(&self, address: Ipv4Addr) -> Result<(), String> {
-        let door = Door::open(&self.shared, address, 0, false)
+        let door = Door::open(&self.shared, Some(address), 0)
             .map_err(|e| format!("The connection could not be opened: {e}"))?;
-        let (place, secret) = (door.place, secret()?);
+        let (place, secret) = (SocketAddr::from((address, door.place.port())), secret()?);
         let code = draw(format!("http://{place}/{secret}/"), address, place, secret)?;
         *self.shared.session.lock() = Some(Session { code, used: Instant::now(), _door: door });
         self.shared.remote.store(false, Ordering::Relaxed);
@@ -469,6 +481,9 @@ impl Drop for Phone {
     }
 }
 
+/// The name of our rule in the Windows firewall.
+const RULE: &str = "RustyDash (phone)";
+
 /// Let phones through the Windows firewall, for this program and the local
 /// network only. Needs administrator rights.
 pub fn open_firewall() -> Result<Done, Failure> {
@@ -494,7 +509,7 @@ pub fn open_firewall() -> Result<Done, Failure> {
     let is_added = run(&[
         "add",
         "rule",
-        "name=RustyDash (phone)",
+        &format!("name={RULE}"),
         "dir=in",
         "action=allow",
         "protocol=TCP",

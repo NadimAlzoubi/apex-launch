@@ -125,13 +125,13 @@ pub struct Index {
 }
 
 /// Windows paths compare case-insensitively, so hash the lowercase form.
-fn path_key(path: &str) -> u64 {
+pub(crate) fn path_key(path: &str) -> u64 {
     path.chars()
         .flat_map(char::to_lowercase)
         .fold(0xcbf2_9ce4_8422_2325, |h, c| (h ^ u64::from(u32::from(c))).wrapping_mul(0x0100_0000_01b3))
 }
 
-fn same_name(a: &str, b: &str) -> bool {
+pub(crate) fn same_name(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
         || (!a.is_ascii()
             && a.chars().flat_map(char::to_lowercase).eq(b.chars().flat_map(char::to_lowercase)))

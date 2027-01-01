@@ -48,10 +48,13 @@ tool-pdf = ["tool-img2pdf", "dep:lopdf", "dep:windows", "image/jpeg"]
 tool-phone = [
     "tool-img2pdf",
     "tool-qr",
+    "tool-scan",
     "dep:windows",
     "image/jpeg",
     "windows/Networking",
     "windows/Networking_Connectivity",
+    "windows/Win32_Foundation",
+    "windows/Win32_NetworkManagement_WindowsFirewall",
     "windows-sys/Win32_Storage_Xps",
     "windows-sys/Win32_System_DataExchange",
     "windows-sys/Win32_System_Memory",

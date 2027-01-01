@@ -23,7 +23,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::desk::{Desk, Page};
 use crate::edit::Edit;
-use crate::folder::{self, FolderTab, News, Setting};
+use crate::folder::{self, FolderTab, IndexStep, News, Setting};
 use crate::i18n;
 use crate::menu::{Choice, Menu};
 use crate::preview::Preview;
@@ -67,6 +67,8 @@ pub struct Confirm {
 enum Pending {
     Action(Action),
     Task(Task),
+    /// The saved index with this number.
+    DeleteIndex(u64),
     #[cfg(feature = "tool-download")]
     /// Give up the download with this number.
     Download(u64),
@@ -280,7 +282,7 @@ impl Launcher {
             tip: None,
             config,
             edit: Edit::default(),
-            folder: FolderTab::new(data.join("folders.txt"), {
+            folder: FolderTab::new(data.join("folders.txt"), data.join("folder-indexes"), {
                 let wake = ctx.clone();
                 move || wake.request_repaint()
             }),
@@ -552,13 +554,40 @@ impl Launcher {
             self.menu = Some(self.folder.menu(Some(group), self.edit.text()));
             return;
         }
+        if let Setting::Index(step) = setting {
+            return self.index_step(step);
+        }
         if let Some(text) = self.folder.apply(setting, self.edit.text()) {
             self.edit.set(&text);
         }
         self.refresh();
     }
 
+    /// Make, show, renew or delete a saved index.
+    fn index_step(&mut self, step: IndexStep) {
+        match step {
+            IndexStep::Create => self.folder.create_index(),
+            IndexStep::Show(_) | IndexStep::All => self.menu = self.folder.index_menu(step),
+            IndexStep::Search(id) => {
+                if let Some(saved) = self.folder.index(id) {
+                    self.search_in(&saved.root);
+                }
+            }
+            IndexStep::Update(id) => self.folder.update_index(id),
+            IndexStep::Stop(id) => self.folder.stop_index(id),
+            IndexStep::Delete(id) => {
+                if let Some(question) = self.folder.question_to_delete(id) {
+                    self.confirm =
+                        Some(Confirm { question, accept: false, pending: Pending::DeleteIndex(id) });
+                }
+            }
+        }
+    }
+
     fn receive_folder(&mut self) {
+        if let Some(message) = self.folder.index_news(self.generation) {
+            self.tell(message);
+        }
         while let Some(news) = self.folder.receive(self.generation) {
             let News::Hits(hits, corrected) = news else { continue };
             // Rows move while results come in; the chosen one stays chosen.
@@ -702,6 +731,10 @@ impl Launcher {
                 Event::SealReady(id, picture) => self.seal_ready(ctx, id, picture),
                 #[cfg(feature = "tool-phone")]
                 Event::PhoneNews => self.phone_news(ctx),
+                #[cfg(feature = "tool-phone")]
+                Event::PhoneCheck { address, is_around, found } => {
+                    self.phone_check(address, is_around, found)
+                }
                 #[cfg(feature = "tool-download")]
                 Event::DownloadNews(id, event) => self.download_news(id, &event),
                 #[cfg(feature = "tool-download")]
@@ -1223,6 +1256,10 @@ impl Launcher {
         match self.confirm.take().map(|c| c.pending) {
             Some(Pending::Action(action)) => self.perform(ctx, action),
             Some(Pending::Task(task)) => self.start_task(ctx, task),
+            Some(Pending::DeleteIndex(id)) => match self.folder.delete_index(id) {
+                Ok(()) => self.set_notice("Index deleted"),
+                Err(problem) => self.set_notice(problem),
+            },
             #[cfg(feature = "tool-download")]
             Some(Pending::Download(id)) => self.cancel_download(id),
             Some(Pending::Command { file, arguments, mode }) => {

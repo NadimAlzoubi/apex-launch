@@ -100,6 +100,20 @@ folder in the results.
 `*.log` and `"exact text"` work too. Inside the tab, `Ctrl+F` lists the filters,
 `Ctrl+L` changes the folder and `F5` reads it again.
 
+#### Saved indexes
+
+With *Subfolders* on, **Create an index for this path** beside the path keeps what was
+read, with sizes and dates, on your PC. Later searches there, and in any folder below,
+are answered at once instead of reading everything again. You can have as many as you
+like, and creating one goes on while the window is hidden.
+
+An index that you use is renewed in the background when it has become old: after a few
+minutes for a folder that is read quickly, after a day at most for a slow one. `F5` does
+it at once. If the drive or server is away, the old index goes on answering.
+
+Click the button again, or press `Ctrl+F`, to update or delete an index or to see all of
+them with their sizes. Deleting one never touches the folder itself.
+
 ### PDF tools
 
 Type `pdf` for all of them, or `pdf merge`, `pdf sign` and so on. `Ctrl+K` on a
@@ -143,9 +157,23 @@ and a page opens there, without an app:
 
 The address in the code contains a random secret, works only while that page is
 open in RustyDash, and ends after 15 minutes without a phone. The connection is **not
-encrypted**, so avoid it on public networks. If the page does not open, choose
-*The page does not open?* to allow it in the Windows firewall, and check that a
-VPN or a guest Wi-Fi does not separate the two devices.
+encrypted**, so avoid it on public networks. The code follows when this PC changes
+networks.
+
+As long as no phone is connected, RustyDash looks for the reason and shows it on
+the page together with what helps, until it is solved:
+
+- The Windows firewall does not let phones in, blocks RustyDash, or blocks everything.
+- No other device answers. Many guest and public networks keep their devices
+  apart: connect the PC with a cable, use the hotspot of the phone, or turn off
+  *AP isolation* in the router.
+- The code leads to the adapter of a VPN or a virtual machine, or a VPN blocks the
+  local network.
+- Possible reasons: a VPN that is on, and weak Wi-Fi.
+
+It looks at this PC at once, and asks the addresses nearby whether anybody is there
+after 20 seconds without a phone, or when you choose *The page does not open?*.
+Nothing is sent to the internet. What is wrong on the phone itself it cannot see.
 
 ### Trusted phones
 
@@ -370,6 +398,9 @@ Searches that led to something are kept in the same place, the last 50. Password
 notes and QR texts typed for the tools are not among them. Names of trusted
 phones and a hash of their secrets are in `phones.toml` in the same folder. `> Clear search history`
 deletes them, and `search_history = false` stops recording.
+
+Indexes of folders that you saved hold names, sizes and dates, not contents. They are in
+`folder-indexes` in the same folder until you delete them.
 
 ## Known limits
 

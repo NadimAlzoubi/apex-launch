@@ -380,6 +380,28 @@ fn a_trusted_phone_comes_back() {
 }
 
 #[test]
+fn a_code_is_for_one_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let phone = start(dir.path());
+    let code = phone.code().unwrap();
+    let state = |address: [u8; 4]| {
+        let place = SocketAddr::from((address, code.place.port()));
+        let answer = ask_at(place, &format!("GET /{}/state HTTP/1.1\r\n\r\n", code.secret), b"");
+        answer.is_some_and(|(head, _)| head.contains("200"))
+    };
+    assert!(state([127, 0, 0, 1]) && !state([127, 0, 0, 2]));
+    // One for an address that this PC does not have any more ends as well.
+    phone.open(Ipv4Addr::new(192, 0, 2, 7)).unwrap();
+    let port = phone.code().unwrap().place.port();
+    phone.close();
+    let begun = Instant::now();
+    while std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).is_err() {
+        assert!(begun.elapsed() < Duration::from_secs(10), "still listening");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
 fn a_running_transfer_ends_with_the_trust() {
     let dir = tempfile::tempdir().unwrap();
     let big = dir.path().join("big.bin");

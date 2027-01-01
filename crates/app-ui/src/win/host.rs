@@ -68,6 +68,13 @@ pub enum Event {
     /// Something arrived from the phone, or it came or went.
     #[cfg(feature = "tool-phone")]
     PhoneNews,
+    /// What may keep phones away.
+    #[cfg(feature = "tool-phone")]
+    PhoneCheck {
+        address: std::net::Ipv4Addr,
+        is_around: bool,
+        found: Vec<core_engine::phone::Obstacle>,
+    },
     /// A download with this number has changed.
     #[cfg(feature = "tool-download")]
     DownloadNews(u64, core_engine::download::Event),

@@ -84,8 +84,11 @@ impl Dictionary {
             if parts.iter().all(|(_, t)| t.is_none()) {
                 return None;
             }
-            let parts: Vec<String> =
-                parts.into_iter().map(|(p, t)| t.unwrap_or_else(|| isolated(p))).collect();
+            // After a path, a number would be drawn as a part of it.
+            let close = |p: String| if p.ends_with(LTR_MARK) { format!("{p}{RTL_MARK}") } else { p };
+            let last = parts.len() - 1;
+            let parts = parts.into_iter().map(|(p, t)| t.unwrap_or_else(|| isolated(p))).enumerate();
+            let parts: Vec<String> = parts.map(|(at, p)| if at < last { close(p) } else { p }).collect();
             return Some(right_to_left(parts.join(BETWEEN)));
         }
         self.templates.iter().find_map(|template| {
@@ -157,6 +160,10 @@ mod tests {
         assert_eq!(arabic("Port 80 is free").as_deref(), Some("المنفذ 80 غير مستخدم"));
         assert_eq!(arabic("Sleep in 2 hours 5 minutes?").as_deref(), Some("السكون بعد 2 ساعة و5 دقيقة؟"));
         assert_eq!(arabic("copy · D:\\x").as_deref(), Some("نسخة · \u{200E}D:\\x\u{200E}"));
+        assert_eq!(
+            arabic("D:\\x · 1,234 items").as_deref(),
+            Some("\u{200E}D:\\x\u{200E}\u{200F} · 1,234 عنصر").map(|t| format!("\u{200F}{t}")).as_deref()
+        );
         assert_eq!(arabic("invoice.pdf"), None);
         assert_eq!(arabic("1,234 · 5"), None);
         assert_eq!(arabic("1,234 items, live").as_deref(), Some("1,234 عنصر، تحديث فوري"));

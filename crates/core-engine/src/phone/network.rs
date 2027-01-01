@@ -45,6 +45,15 @@ pub fn current() -> Vec<(Ipv4Addr, Network)> {
     look().unwrap_or_default()
 }
 
+/// How strong its Wi-Fi is, from 0 to 5; none for a cable.
+pub(super) fn signal(address: Ipv4Addr) -> Option<u8> {
+    let (_, network) = current().into_iter().find(|(own, _)| *own == address)?;
+    NetworkInformation::GetConnectionProfiles().ok()?.into_iter().find_map(|profile| {
+        let id = id_of(&profile.NetworkAdapter().ok()?).ok()?;
+        (id == network.id).then(|| profile.GetSignalBars().ok()?.Value().ok())?
+    })
+}
+
 /// Calls back whenever a network comes or goes, as long as it exists.
 pub struct Watch(Option<i64>);
 

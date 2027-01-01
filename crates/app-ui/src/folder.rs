@@ -1,15 +1,21 @@
 //! The "In folder" tab: which folder is searched, and how.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
 use core_engine::filters;
+use core_engine::folder::saved::{Event, Library, Saved};
 use core_engine::folder::{self, FolderSearch, Order, Query, Reply, Status, What};
 use core_engine::keyboard;
+use core_engine::os;
+use core_engine::toolbox::Question;
 use crossbeam_channel::{Receiver, unbounded};
 
 use crate::edit::Edit;
 use crate::i18n::tr;
 use crate::menu::{Choice, Entry, Menu};
+use crate::view::grouped;
 
 /// Rows that are kept; the count of all matches is shown anyway.
 const LIMIT: usize = 200;
@@ -27,6 +33,22 @@ pub enum Setting {
     Word(Word, &'static str),
     /// Opens the choices.
     Ask(Group),
+    Index(IndexStep),
+}
+
+/// What can be done with saved indexes, which are named by their number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexStep {
+    /// Of the folder being searched.
+    Create,
+    /// Opens the choices for one.
+    Show(u64),
+    /// Lists all of them.
+    All,
+    Search(u64),
+    Update(u64),
+    Stop(u64),
+    Delete(u64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +139,17 @@ impl Word {
     }
 }
 
+/// How long ago, in the largest unit that fits.
+fn ago(age: Duration) -> String {
+    match age.as_secs() / 60 {
+        0..2 => "just now".into(),
+        minutes @ 2..60 => format!("{minutes} min ago"),
+        minutes @ 60..1440 => format!("{} h ago", minutes / 60),
+        minutes @ 1440..2880 => format!("{} day ago", minutes / 1440),
+        minutes => format!("{} days ago", minutes / 1440),
+    }
+}
+
 pub struct Button {
     pub label: String,
     /// Differs from what a new search starts with.
@@ -126,6 +159,9 @@ pub struct Button {
 
 pub struct FolderTab {
     engine: FolderSearch,
+    library: Arc<Library>,
+    /// The state of the library that the results are from.
+    version: u64,
     replies: Receiver<Reply>,
     pub path: Edit,
     /// Whether typing goes to the path instead of the search text.
@@ -164,14 +200,22 @@ pub fn is_path(text: &str) -> bool {
 }
 
 impl FolderTab {
-    pub fn new(recent_file: PathBuf, wake: impl Fn() + Send + Sync + 'static) -> Self {
+    /// `indexes` is the folder for saved indexes.
+    pub fn new(
+        recent_file: PathBuf,
+        indexes: PathBuf,
+        wake: impl Fn() + Clone + Send + Sync + 'static,
+    ) -> Self {
         let (sender, replies) = unbounded();
-        let engine = FolderSearch::new(move |reply| {
+        let library = Library::new(indexes, wake.clone());
+        let engine = FolderSearch::new(library.clone(), move |reply| {
             let _ = sender.send(reply);
             wake();
         });
         Self {
             engine,
+            version: library.version(),
+            library,
             replies,
             path: Edit::default(),
             on_path: true,
@@ -289,6 +333,131 @@ impl FolderTab {
         Some(News::Hits(reply.hits, corrected))
     }
 
+    /// Take note of indexes that were made or renewed; returns what to say.
+    pub fn index_news(&mut self, generation: u64) -> Option<String> {
+        let events = self.library.events();
+        let version = self.library.version();
+        if std::mem::replace(&mut self.version, version) != version
+            // Files are not all read again just because the list is newer.
+            && (!self.contents || events.iter().any(|e| matches!(e, Event::Ready { is_new: false, .. })))
+            && let Some(query) = self.asked.clone()
+        {
+            self.engine.ask(generation, query, false);
+        }
+        events.into_iter().next_back().map(|event| match event {
+            Event::Ready { items, is_new: true, .. } => format!("Index ready, {} items", grouped(items)),
+            Event::Ready { items, .. } => format!("Index updated, {} items", grouped(items)),
+            Event::Failed { problem, is_new: true, .. } => format!("The index was not made: {problem}"),
+            Event::Failed { problem, .. } => format!("The old index stays, updating failed: {problem}"),
+        })
+    }
+
+    /// Whether an index is being read right now.
+    pub fn is_indexing(&self) -> bool {
+        !self.library.works().is_empty()
+    }
+
+    /// The button beside the path.
+    pub fn index_button(&self) -> Option<Button> {
+        let button = |label, active, step| Some(Button { label, active, setting: Setting::Index(step) });
+        if self.on_path {
+            let count = self.library.list().len();
+            return if count > 0 {
+                button(format!("Saved indexes: {count}"), false, IndexStep::All)
+            } else {
+                None
+            };
+        }
+        // One folder alone is read in no time.
+        let root = self.root.as_deref().filter(|_| self.subfolders)?;
+        if let Some(work) = self.library.progress(root) {
+            let what = if work.is_new { "Creating the index" } else { "Updating the index" };
+            return button(format!("{what}: {}", grouped(work.items)), true, IndexStep::Show(work.id));
+        }
+        match self.library.covering(root) {
+            Some(saved) => button(format!("Index: {}", ago(saved.age())), true, IndexStep::Show(saved.id)),
+            None => button("Create an index for this path".into(), false, IndexStep::Create),
+        }
+    }
+
+    pub fn create_index(&mut self) {
+        if let Some(root) = &self.root {
+            self.engine.save(root);
+        }
+    }
+
+    pub fn update_index(&self, id: u64) {
+        self.library.update(id);
+    }
+
+    pub fn stop_index(&self, id: u64) {
+        self.library.stop(id);
+    }
+
+    pub fn delete_index(&self, id: u64) -> Result<(), String> {
+        self.library.delete(id).map_err(|e| e.to_string())
+    }
+
+    pub fn index(&self, id: u64) -> Option<Saved> {
+        self.library.get(id)
+    }
+
+    pub fn question_to_delete(&self, id: u64) -> Option<Question> {
+        let saved = self.library.get(id)?;
+        Some(Question {
+            ask: format!("Delete the index of {}?", saved.root),
+            detail: format!("Frees {}; the folder and its files stay", os::size(saved.bytes)),
+            button: "Delete",
+        })
+    }
+
+    /// The choices for one index, or all of them.
+    pub fn index_menu(&self, step: IndexStep) -> Option<Menu> {
+        let entry = |label: String, step| Entry {
+            choice: Choice::Folder(Setting::Index(step)),
+            label: tr(&label).into_owned().into(),
+            keys: "",
+        };
+        let all = self.library.list();
+        let (title, entries) = match step {
+            IndexStep::Show(id) => {
+                let work = self.library.works().into_iter().find(|w| w.id == id);
+                let saved = all.iter().find(|s| s.id == id);
+                let root = saved.map(|s| &s.root).or(work.as_ref().map(|w| &w.root))?.clone();
+                let mut entries = Vec::new();
+                if self.on_path || self.root.as_ref() != Some(&root) {
+                    entries.push(entry("Search in this folder".into(), IndexStep::Search(id)));
+                }
+                match (&work, saved) {
+                    (Some(work), _) if work.is_new => {
+                        entries.push(entry("Stop creating the index".into(), IndexStep::Stop(id)));
+                    }
+                    (Some(_), _) => entries.push(entry("Stop updating".into(), IndexStep::Stop(id))),
+                    _ => entries.push(entry("Update the index now".into(), IndexStep::Update(id))),
+                }
+                if let Some(saved) = saved {
+                    let label = format!("Delete the index, {}", os::size(saved.bytes));
+                    entries.push(entry(label, IndexStep::Delete(id)));
+                }
+                if all.iter().any(|s| s.id != id) {
+                    entries.push(entry(format!("All saved indexes: {}", all.len()), IndexStep::All));
+                }
+                let count = saved.map(|s| format!("{} items", grouped(s.items)));
+                (count.map_or(root.clone(), |c| format!("{root} · {c}")), entries)
+            }
+            _ => {
+                let label = |s: &Saved| {
+                    let (items, size) = (grouped(s.items), os::size(s.bytes));
+                    format!("{} · {items} items · {size} · {}", s.root, ago(s.age()))
+                };
+                let entries: Vec<_> = all.iter().map(|s| entry(label(s), IndexStep::Show(s.id))).collect();
+                let size = os::size(all.iter().map(|s| s.bytes).sum());
+                (format!("Saved indexes: {}", all.len()) + " · " + &size, entries)
+            }
+        };
+        (!entries.is_empty()).then(|| Menu { title: tr(&title).into(), entries, selected: 0 })
+    }
+
     /// Whether hiding the window interrupted the search.
     pub fn is_unfinished(&self) -> bool {
         self.status.as_ref().is_none_or(|s| s.running)
@@ -315,7 +484,7 @@ impl FolderTab {
             }
             Setting::Order(order) => self.order = order,
             Setting::Word(word, value) => return Some(word.replace(text, value)),
-            Setting::Ask(_) => {}
+            Setting::Ask(_) | Setting::Index(_) => {}
         }
         None
     }
@@ -369,7 +538,7 @@ impl FolderTab {
         let (title, entries): (&str, Vec<Entry>) = match group {
             None => {
                 let on = |on: bool| if on { "on" } else { "off" };
-                let entries = self.buttons(text).into_iter().map(|b| {
+                let entries = self.buttons(text).into_iter().chain(self.index_button()).map(|b| {
                     let label = match b.setting {
                         Setting::Subfolders => format!("Subfolders: {}", on(self.subfolders)),
                         Setting::Contents => format!("Search inside files: {}", on(self.contents)),
@@ -436,7 +605,8 @@ mod tests {
     #[test]
     fn recent_folders_and_settings() {
         let file = std::env::temp_dir().join(format!("rustydash-recent-{}", std::process::id()));
-        let tab = || FolderTab::new(file.clone(), || {});
+        let indexes = file.with_extension("indexes");
+        let tab = || FolderTab::new(file.clone(), indexes.clone(), || {});
         let mut first = tab();
         assert!(first.recent().is_empty() && !first.choose("reports"));
         for path in [r"C:\one", r"C:\two\", r"c:\ONE"] {
@@ -456,6 +626,9 @@ mod tests {
             ["Files and folders", "Subfolders", "Inside files", "PDF", "Size: 3kb", "Date", "Sort"]
         );
         assert_eq!(first.menu(Some(Group::Word(Word::Type)), "pdf:").selected, 1);
+        // The index is one more, if subfolders are searched at all.
+        assert_eq!(first.menu(None, "").entries.len(), 8);
+        first.apply(Setting::Subfolders, "");
         assert_eq!(first.menu(None, "").entries.len(), 7);
     }
 }

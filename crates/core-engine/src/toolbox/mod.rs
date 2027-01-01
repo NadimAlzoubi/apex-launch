@@ -40,7 +40,7 @@ mod live;
 #[cfg(feature = "tool-lock")]
 mod lock;
 #[cfg(feature = "tool-scan")]
-mod neighbors;
+pub(crate) mod neighbors;
 #[cfg(feature = "tool-qr")]
 pub(crate) mod qr;
 #[cfg(feature = "tool-smb")]

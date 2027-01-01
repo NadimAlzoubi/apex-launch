@@ -307,12 +307,19 @@ fn several_connections_make_one_file() {
         ..manners(&data)
     });
     let bench = Bench::new(quick());
-    let view = bench.finished(bench.start(server.url("x?y=1")), &data);
+    let id = bench.start(server.url("x?y=1"));
+    // Asked of the engine: the server notices late that a connection was left.
+    let most = std::cell::Cell::new(0);
+    bench.wait(id, "the end", |v| {
+        most.set(most.get().max(v.connections));
+        v.state == State::Finished
+    });
+    assert!(most.get() <= 4, "{} connections", most.get());
+    let view = bench.finished(id, &data);
     assert_eq!(view.path.unwrap(), bench.dir.path().join("files").join("ملف.bin"));
     let first: std::collections::HashSet<u64> = server.asked.lock().iter().take(4).map(|a| a.0).collect();
     assert_eq!(first, [0, 750_000, 1_500_000, 2_250_000].into());
     assert!(server.busiest.load(Ordering::SeqCst) >= 2);
-    assert_eq!(server.busiest.load(Ordering::SeqCst).max(4), 4);
     // The mark that makes Windows careful with programs from the internet.
     let mark = bench.dir.path().join("files").join("ملف.bin:Zone.Identifier");
     assert!(std::fs::read_to_string(mark).unwrap().contains("ZoneId=3"));

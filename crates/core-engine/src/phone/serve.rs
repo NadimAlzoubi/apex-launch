@@ -62,7 +62,15 @@ impl Visit<'_> {
     }
 }
 
-pub fn listen(listener: &TcpListener, shared: &Arc<Shared>, stopped: &Arc<AtomicBool>, is_trusted: bool) {
+/// `only` is the address that a code is for; without it, the door is for
+/// trusted phones.
+pub fn listen(
+    listener: &TcpListener,
+    shared: &Arc<Shared>,
+    stopped: &Arc<AtomicBool>,
+    only: Option<Ipv4Addr>,
+) {
+    let is_trusted = only.is_none();
     for connection in listener.incoming() {
         if stopped.load(Ordering::Relaxed) {
             break;
@@ -73,8 +81,8 @@ pub fn listen(listener: &TcpListener, shared: &Arc<Shared>, stopped: &Arc<Atomic
         };
         let Ok(SocketAddr::V4(place)) = stream.local_addr() else { continue };
         let address = *place.ip();
-        // This door is at every address, also at those of other networks.
-        if is_trusted && !shared.open_at.lock().contains(&address) {
+        // Every door is at all addresses, also at those of other networks.
+        if only.map_or_else(|| !shared.open_at.lock().contains(&address), |only| only != address) {
             continue;
         }
         if shared.connections.fetch_add(1, Ordering::Relaxed) >= MOST_CONNECTIONS {

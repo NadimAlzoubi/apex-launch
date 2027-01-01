@@ -127,7 +127,7 @@ pub fn arp(ask: &Ask) -> Output {
 }
 
 /// All host addresses of a network, without this PC's own.
-fn hosts(own: Ipv4Addr, prefix: u8) -> Option<RangeInclusive<u32>> {
+pub(crate) fn hosts(own: Ipv4Addr, prefix: u8) -> Option<RangeInclusive<u32>> {
     if !(16..=30).contains(&prefix) {
         return None;
     }
@@ -136,7 +136,7 @@ fn hosts(own: Ipv4Addr, prefix: u8) -> Option<RangeInclusive<u32>> {
     (last - first <= MAX_HOSTS).then_some(first + 1..=last - 1)
 }
 
-fn ask_arp(ip: Ipv4Addr) -> Option<Mac> {
+pub(crate) fn ask_arp(ip: Ipv4Addr) -> Option<Mac> {
     let mut mac = [0u8; 8];
     let mut length = 6u32;
     // SAFETY: up to `length` bytes are written, and the buffer has eight.

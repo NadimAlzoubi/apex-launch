@@ -240,7 +240,29 @@ impl Launcher {
         ink.frame(frame, 8, self.theme.hover, border);
         let icon = Rect::from_center_size(pos2(frame.left() + 19.0, frame.center().y), vec2(28.0, 28.0));
         draw_folder_outline(&ink.painter, ink.rect(icon), self.theme.warning);
-        let field = Rect::from_min_max(pos2(frame.left() + 38.0, frame.top()), frame.max - vec2(10.0, 0.0));
+        let mut end = frame.right() - 10.0;
+        let mut chosen = None;
+        if let Some(button) = self.folder.index_button() {
+            let style = Style::new(12.5, if button.active { self.theme.text } else { self.theme.muted });
+            let label = sanitize(&tr(&button.label));
+            let width = self.text.width(&ink.painter, &label, style, 220.0) + 18.0;
+            let right = frame.right() - 5.0;
+            let chip =
+                Rect::from_min_max(pos2(right - width, frame.top() + 5.0), pos2(right, frame.bottom() - 5.0));
+            end = chip.left() - 8.0;
+            let response = ink.interact(ui, chip, ui.scope_id().with("index"), Sense::click());
+            let fill = if response.hovered() { self.theme.selected } else { self.theme.key_fill };
+            let border = self.theme.accent.gamma_multiply(if button.active { 0.5 } else { 0.25 });
+            ink.frame(chip, 7, fill, border);
+            self.text.write(ink, chip.center(), Side::Middle, &label, style, 220.0, None);
+            if response.clicked() {
+                chosen = Some(button.setting);
+            }
+        }
+        if self.folder.is_indexing() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        let field = Rect::from_min_max(pos2(frame.left() + 38.0, frame.top()), pos2(end, frame.bottom()));
         let hint = "Which folder?  D:\\Work   \\\\server\\share   or part of its name";
         if self.draw_field(ui, ink, field, 14.5, hint, true) {
             return self.edit_path();
@@ -248,7 +270,6 @@ impl Launcher {
 
         let mut x = frame.left();
         let middle = frame.bottom() + 20.0;
-        let mut chosen = None;
         for (index, button) in self.folder.buttons(self.edit.text()).into_iter().enumerate() {
             let color = if button.active { self.theme.text } else { self.theme.muted };
             let style = Style::new(12.5, color);

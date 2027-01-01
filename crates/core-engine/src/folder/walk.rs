@@ -6,9 +6,11 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::time::{Instant, SystemTime};
 
 use parking_lot::{Condvar, Mutex, RwLock};
+use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE,
 };
@@ -26,7 +28,7 @@ const TAG_SYMLINK: u32 = 0xA000_000C;
 const TAG_JUNCTION: u32 = 0xA000_0003;
 const DRIVE_REMOTE: u32 = 4;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Entry {
     name_at: u32,
     name_length: u16,
@@ -39,6 +41,7 @@ pub struct Entry {
     pub modified: u64,
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Folder {
     /// Below the root; empty for the root itself.
     pub path: Box<str>,
@@ -46,7 +49,7 @@ pub struct Folder {
 }
 
 /// Everything found so far. Names share one buffer to keep millions of them small.
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct Catalog {
     names: String,
     pub entries: Vec<Entry>,
@@ -56,6 +59,17 @@ pub struct Catalog {
 impl Catalog {
     pub fn name(&self, entry: &Entry) -> &str {
         &self.names[entry.name_at as usize..][..usize::from(entry.name_length)]
+    }
+
+    /// Add an entry; false when there is no room for more names.
+    pub fn push(&mut self, name: &str, entry: Entry) -> bool {
+        let (Ok(name_at), Ok(name_length)) = (u32::try_from(self.names.len()), u16::try_from(name.len()))
+        else {
+            return false;
+        };
+        self.names.push_str(name);
+        self.entries.push(Entry { name_at, name_length, ..entry });
+        true
     }
 }
 
@@ -88,6 +102,12 @@ pub struct Walk {
     /// Why the root itself could not be read.
     pub problem: Mutex<Option<String>>,
     pub unreadable: AtomicUsize,
+    /// The connection or the drive went away, so a part is missing.
+    lost: Mutex<Option<String>>,
+    pub began: SystemTime,
+    started: Instant,
+    /// How long reading took, once it is done.
+    pub milliseconds: AtomicU64,
 }
 
 /// Stops the threads when dropped.
@@ -128,22 +148,36 @@ pub fn extended(path: &str) -> String {
 }
 
 impl Walk {
-    pub fn start(root: String, subfolders: bool) -> Running {
-        let walk = Arc::new(Self {
+    fn new(root: String, subfolders: bool, catalog: Catalog, queue: Queue) -> Self {
+        Self {
             is_remote: is_remote(&root),
             root,
             subfolders,
-            catalog: RwLock::new(Catalog {
-                folders: vec![Folder { path: "".into(), depth: 0 }],
-                ..Catalog::default()
-            }),
-            queue: Mutex::new(Queue { waiting: VecDeque::from([0]), open: 1 }),
+            catalog: RwLock::new(catalog),
+            done: AtomicBool::new(queue.open == 0),
+            queue: Mutex::new(queue),
             changed: Condvar::new(),
             cancelled: AtomicBool::new(false),
-            done: AtomicBool::new(false),
             problem: Mutex::new(None),
             unreadable: AtomicUsize::new(0),
-        });
+            lost: Mutex::new(None),
+            began: SystemTime::now(),
+            started: Instant::now(),
+            milliseconds: AtomicU64::new(0),
+        }
+    }
+
+    /// Something that was read before, and remembered.
+    pub fn finished(root: String, catalog: Catalog, unreadable: usize) -> Self {
+        let walk = Self::new(root, true, catalog, Queue::default());
+        walk.unreadable.store(unreadable, Ordering::Relaxed);
+        walk
+    }
+
+    pub fn start(root: String, subfolders: bool) -> Running {
+        let catalog = Catalog { folders: vec![Folder { path: "".into(), depth: 0 }], ..Catalog::default() };
+        let queue = Queue { waiting: VecDeque::from([0]), open: 1 };
+        let walk = Arc::new(Self::new(root, subfolders, catalog, queue));
         let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
         let threads = match (subfolders, walk.is_remote) {
             (false, _) => 1,
@@ -167,6 +201,21 @@ impl Walk {
         Running(walk)
     }
 
+    /// Why a part is missing that was there, if the folder went away meanwhile.
+    pub fn lost(&self) -> Option<String> {
+        let lost = self.lost.lock().clone();
+        lost.or_else(|| {
+            if server_only(&self.root).is_some() {
+                return None;
+            }
+            // Without its drive, every folder is only "not found".
+            std::fs::metadata(extended(&self.root)).err().map(|e| match e.raw_os_error() {
+                Some(code) => os::describe(code as u32),
+                None => e.to_string(),
+            })
+        })
+    }
+
     pub fn is_done(&self) -> bool {
         self.done.load(Ordering::Acquire)
     }
@@ -186,10 +235,17 @@ impl Walk {
             }
         };
         let relative = self.catalog.read().folders[id as usize].path.clone();
+        let mut trouble = 0;
         let listed = match server_only(&self.root) {
             Some(server) if id == 0 => shares(server),
-            _ => list(&join(&self.root, &relative), &self.cancelled),
+            _ => list(&join(&self.root, &relative), &self.cancelled, &mut trouble),
         };
+        if let Err(code) = listed {
+            trouble = code;
+        }
+        if is_lost(trouble) {
+            self.lost.lock().get_or_insert_with(|| os::describe(trouble));
+        }
         let found = match listed {
             Ok(listed) => self.add(id, &relative, listed),
             Err(code) if id == 0 => {
@@ -206,6 +262,7 @@ impl Walk {
         let more = found.len();
         queue.waiting.extend(found);
         if queue.open == 0 {
+            self.milliseconds.store(self.started.elapsed().as_millis() as u64, Ordering::Relaxed);
             self.done.store(true, Ordering::Release);
             self.changed.notify_all();
         } else if more > 1 {
@@ -220,21 +277,18 @@ impl Walk {
         let mut catalog = self.catalog.write();
         let depth = catalog.folders[id as usize].depth + 1;
         for item in listed {
-            let (Ok(name_at), Ok(name_length)) =
-                (u32::try_from(catalog.names.len()), u16::try_from(item.name.len()))
-            else {
-                break;
-            };
-            catalog.names.push_str(&item.name);
-            catalog.entries.push(Entry {
-                name_at,
-                name_length,
+            let entry = Entry {
+                name_at: 0,
+                name_length: 0,
                 kind: if item.is_folder { Kind::Folder } else { Kind::of_file(&item.name) },
                 is_local: item.is_local,
                 folder: id,
                 size: item.size,
                 modified: item.modified,
-            });
+            };
+            if !catalog.push(&item.name, entry) {
+                break;
+            }
             if item.is_folder && !item.is_link && self.subfolders {
                 let path = if relative.is_empty() { item.name } else { format!("{relative}\\{}", item.name) };
                 next.push(catalog.folders.len() as u32);
@@ -245,7 +299,16 @@ impl Walk {
     }
 }
 
-fn list(folder: &str, cancelled: &AtomicBool) -> Result<Vec<Listed>, u32> {
+/// Not about one folder, but about the way to all of them.
+fn is_lost(code: u32) -> bool {
+    /// Device not ready, unplugged or gone; network path, name or connection
+    /// missing, deleted, timed out, unreachable or reset.
+    const CODES: [u32; 16] = [21, 51, 53, 54, 55, 59, 64, 67, 121, 1167, 1222, 1231, 1232, 1233, 1235, 1236];
+    CODES.contains(&code)
+}
+
+/// `trouble` is set when only the beginning could be read.
+fn list(folder: &str, cancelled: &AtomicBool, trouble: &mut u32) -> Result<Vec<Listed>, u32> {
     let pattern = os::wide(&extended(&join(folder, "*")));
     let mut data = WIN32_FIND_DATAW::default();
     let mut listed = Vec::new();
@@ -276,8 +339,11 @@ fn list(folder: &str, cancelled: &AtomicBool) -> Result<Vec<Listed>, u32> {
             }
             if FindNextFileW(search, &mut data) == 0 {
                 let code = os::last_error();
-                if code != ERROR_NO_MORE_FILES && listed.is_empty() {
-                    result = Err(code);
+                if code != ERROR_NO_MORE_FILES {
+                    *trouble = code;
+                    if listed.is_empty() {
+                        result = Err(code);
+                    }
                 }
                 break;
             }

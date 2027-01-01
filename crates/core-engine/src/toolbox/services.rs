@@ -279,26 +279,42 @@ pub fn control(name: &str, operation: Operation) -> Outcome {
     Ok(Done::new(format!("{done} {name}")))
 }
 
-/// Delete the spool files, and only those.
-fn delete_jobs(folder: &Path) -> Result<usize, Failure> {
+/// Delete the spool files, and only those. One that stays in use is left, but
+/// does not keep the others.
+fn delete_jobs(folder: &Path, patience: Duration) -> Result<usize, Failure> {
     let failed = |e| Failure::io("The print queue was not cleared", &e);
-    let mut deleted = 0;
+    let start = Instant::now();
+    let (mut deleted, mut problem) = (0, None);
     for entry in std::fs::read_dir(folder).map_err(failed)?.flatten() {
         let path = entry.path();
         let is_job = path
             .extension()
             .is_some_and(|e| ["spl", "shd", "tmp"].iter().any(|known| e.eq_ignore_ascii_case(known)));
         if is_job && entry.file_type().is_ok_and(|t| t.is_file()) {
-            std::fs::remove_file(path).map_err(failed)?;
-            deleted += 1;
+            // Helpers of printer drivers end a little later than the spooler.
+            loop {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => deleted += 1,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) if start.elapsed() < patience => {
+                        std::thread::sleep(Duration::from_millis(100));
+                        continue;
+                    }
+                    Err(e) => problem = Some(e),
+                }
+                break;
+            }
         }
     }
-    Ok(deleted)
+    problem.map_or(Ok(deleted), |e| Err(failed(e)))
 }
+
+/// How long its files may stay in use after the spooler has ended.
+const HELPERS_END: Duration = Duration::from_secs(8);
 
 pub fn clear_print_queue() -> Outcome {
     let folder = os::windows_folder().join(r"System32\spool\PRINTERS");
-    restart("Spooler", || delete_jobs(&folder).map(drop))?;
+    restart("Spooler", || delete_jobs(&folder, HELPERS_END).map(drop))?;
     Ok(Done::new("Print queue cleared, spooler restarted"))
 }
 
@@ -345,8 +361,31 @@ mod tests {
             std::fs::write(dir.path().join(name), "x").unwrap();
         }
         std::fs::create_dir(dir.path().join("folder.spl")).unwrap();
-        assert_eq!(delete_jobs(dir.path()), Ok(2));
+        assert_eq!(delete_jobs(dir.path(), Duration::ZERO), Ok(2));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
-        assert!(delete_jobs(&dir.path().join("missing")).is_err());
+        assert!(delete_jobs(&dir.path().join("missing"), Duration::ZERO).is_err());
+    }
+
+    #[test]
+    fn a_spool_file_in_use_does_not_keep_the_others() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["00001.SPL", "00002.SPL", "00003.SPL"] {
+            std::fs::write(dir.path().join(name), "x").unwrap();
+        }
+        let hold = || {
+            std::fs::OpenOptions::new().read(true).share_mode(0).open(dir.path().join("00001.SPL")).unwrap()
+        };
+        let held = hold();
+        assert!(delete_jobs(dir.path(), Duration::ZERO).is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        // Given up after a moment, as by the helper of a printer driver.
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                drop(held);
+            });
+            assert_eq!(delete_jobs(dir.path(), Duration::from_secs(20)), Ok(1));
+        });
     }
 }

@@ -1,14 +1,20 @@
 //! How fast is one folder? `cargo run --release --example folder_speed -- D:\ report`
+//!
+//! With `RUSTYDASH_INDEXES` set to a folder, a saved index is made there, or used
+//! if there is one from the last time.
 
 use std::time::{Duration, Instant};
 
+use core_engine::folder::saved::Library;
 use core_engine::folder::{FolderSearch, Order, Query, What, root};
 
 fn main() {
     let mut arguments = std::env::args().skip(1);
     let folder = arguments.next().and_then(|f| root(&f)).expect("a folder");
     let (sender, replies) = crossbeam_channel::unbounded();
-    let mut search = FolderSearch::new(move |reply| {
+    let indexes = std::env::var("RUSTYDASH_INDEXES").ok();
+    let library = Library::new(indexes.clone().unwrap_or_default().into(), || {});
+    let mut search = FolderSearch::new(library.clone(), move |reply| {
         let _ = sender.send(reply);
     });
     for (generation, text) in (1..).zip(arguments) {
@@ -39,5 +45,13 @@ fn main() {
                 break;
             }
         }
+    }
+    if indexes.is_some() && library.covering(&folder).is_none() {
+        let started = Instant::now();
+        search.save(&folder);
+        while library.events().is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        println!("saved after {:?}: {:?}", started.elapsed(), library.list());
     }
 }
