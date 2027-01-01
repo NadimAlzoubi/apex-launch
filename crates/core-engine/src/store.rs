@@ -1,12 +1,16 @@
-//! Local SQLite storage: clipboard history, snippets and file usage.
+//! Local SQLite storage: clipboard history, snippets, searches and file usage.
+//!
+//! What the user copied, wrote or searched for is encrypted, with a key that
+//! Windows opens only for this user. See [`crate::seal`].
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OptionalExtension, Result, params};
+use rusqlite::{Connection, Error, Result, Row, Transaction, params};
 
 use crate::rank::fold;
+use crate::seal::Seal;
 
 /// One step per version; a database gets the ones it does not have yet.
 const SCHEMA: [&str; 2] = [
@@ -38,8 +42,38 @@ CREATE TABLE searches (
 ) WITHOUT ROWID;
 ",
 ];
+/// The version whose texts are encrypted. Needs the key, so it is no SQL above.
+const ENCRYPTED: i64 = 3;
+const ENCRYPTED_SCHEMA: &str = "
+CREATE TABLE lock (key BLOB NOT NULL);
+ALTER TABLE clips    RENAME TO old_clips;
+ALTER TABLE snippets RENAME TO old_snippets;
+ALTER TABLE searches RENAME TO old_searches;
+DROP INDEX clips_hash;
+DROP INDEX clips_recent;
+CREATE TABLE clips (
+    id        INTEGER PRIMARY KEY,
+    sealed    BLOB    NOT NULL,
+    mark      INTEGER NOT NULL,
+    pinned    INTEGER NOT NULL DEFAULT 0,
+    last_used INTEGER NOT NULL
+);
+CREATE INDEX clips_mark   ON clips(mark);
+CREATE INDEX clips_recent ON clips(pinned DESC, last_used DESC);
+CREATE TABLE snippets (
+    id   INTEGER PRIMARY KEY,
+    name BLOB NOT NULL,
+    body BLOB NOT NULL
+);
+CREATE TABLE searches (
+    mark      INTEGER PRIMARY KEY,
+    sealed    BLOB    NOT NULL,
+    last_used INTEGER NOT NULL
+);
+";
 /// Searches that are remembered.
 const MOST_SEARCHES: i64 = 50;
+const LOST_KEY: &str = "Windows does not open the key of the history any more";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Clip {
@@ -58,16 +92,64 @@ pub struct Snippet {
 
 pub struct Store {
     db: Connection,
+    seal: Seal,
+}
+
+fn failed(why: &str) -> Error {
+    Error::InvalidParameterName(why.into())
+}
+
+fn close(seal: &Seal, text: &str) -> Result<Vec<u8>> {
+    seal.close(text.as_bytes()).ok_or_else(|| failed("Windows cannot encrypt"))
+}
+
+/// The text in this column; one that was damaged is empty.
+fn text(seal: &Seal, row: &Row, column: usize) -> Result<String> {
+    let bytes = seal.open(row.get_ref(column)?.as_blob()?).unwrap_or_default();
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The same for `One` and `ONE`.
+fn search_mark(seal: &Seal, text: &str) -> i64 {
+    seal.mark(&text.to_ascii_lowercase())
+}
+
+fn encrypt(tx: &Transaction, seal: &Seal, key: &[u8]) -> Result<()> {
+    tx.execute_batch(ENCRYPTED_SCHEMA)?;
+    tx.execute("INSERT INTO lock (key) VALUES (?1)", [key])?;
+    let mut clips = tx.prepare("SELECT id, text, pinned, last_used FROM old_clips")?;
+    let mut rows = clips.query([])?;
+    while let Some(row) = rows.next()? {
+        let (id, pinned, used): (i64, bool, i64) = (row.get(0)?, row.get(2)?, row.get(3)?);
+        let text: String = row.get(1)?;
+        tx.execute(
+            "INSERT INTO clips (id, sealed, mark, pinned, last_used) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, close(seal, &text)?, seal.mark(&text), pinned, used],
+        )?;
+    }
+    let mut snippets = tx.prepare("SELECT id, name, body FROM old_snippets")?;
+    let mut rows = snippets.query([])?;
+    while let Some(row) = rows.next()? {
+        let (id, name, body): (i64, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
+        tx.execute(
+            "INSERT INTO snippets (id, name, body) VALUES (?1, ?2, ?3)",
+            params![id, close(seal, &name)?, close(seal, &body)?],
+        )?;
+    }
+    let mut searches = tx.prepare("SELECT text, last_used FROM old_searches")?;
+    let mut rows = searches.query([])?;
+    while let Some(row) = rows.next()? {
+        let (text, used): (String, i64) = (row.get(0)?, row.get(1)?);
+        tx.execute(
+            "INSERT OR REPLACE INTO searches (mark, sealed, last_used) VALUES (?1, ?2, ?3)",
+            params![search_mark(seal, &text), close(seal, &text)?, used],
+        )?;
+    }
+    Ok(())
 }
 
 fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
-}
-
-/// FNV-1a: stable between versions, unlike the standard library's hasher.
-fn hash(text: &str) -> i64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
-        as i64
 }
 
 /// Case- and Arabic-variant-insensitive "contains every word".
@@ -98,15 +180,31 @@ impl Store {
             // If this fails, opening the database reports the real error.
             let _ = std::fs::create_dir_all(parent);
         }
-        Self::init(Connection::open(path)?)
+        Self::init(Connection::open(path)?, true)
     }
 
     pub fn in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, false)
     }
 
-    fn init(mut db: Connection) -> Result<Self> {
+    /// The same, but when Windows no longer opens the key of this file, it is
+    /// put aside under another name, and a new one begins. True if so.
+    pub fn open_or_begin(path: &Path) -> Result<(Self, bool)> {
+        match Self::open(path) {
+            Err(Error::InvalidParameterName(why)) if why == LOST_KEY => {
+                let aside = (1..).map(|n| path.with_extension(format!("unreadable-{n}.db")));
+                let aside = aside.into_iter().find(|p| !p.exists()).unwrap_or_default();
+                std::fs::rename(path, aside).map_err(|e| failed(&e.to_string()))?;
+                Ok((Self::open(path)?, true))
+            }
+            result => result.map(|store| (store, false)),
+        }
+    }
+
+    fn init(mut db: Connection, is_kept: bool) -> Result<Self> {
         db.pragma_update(None, "journal_mode", "WAL")?;
+        // What is deleted is overwritten, not only forgotten.
+        db.query_row("PRAGMA secure_delete = ON", [], |_| Ok(()))?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         // Overwrite deleted clips on disk instead of leaving them recoverable.
         db.pragma_update(None, "secure_delete", "ON")?;
@@ -118,7 +216,23 @@ impl Store {
             tx.pragma_update(None, "user_version", step)?;
             tx.commit()?;
         }
-        Ok(Self { db })
+        if version >= ENCRYPTED {
+            let key: Vec<u8> = db.query_row("SELECT key FROM lock", [], |r| r.get(0))?;
+            let seal = Seal::load(&key).ok_or_else(|| failed(LOST_KEY))?;
+            return Ok(Self { db, seal });
+        }
+        let seal = Seal::new().map_err(|e| failed(&e))?;
+        let key = if is_kept { seal.save() } else { Some(Vec::new()) };
+        let key = key.ok_or_else(|| failed("Windows cannot protect the key"))?;
+        let tx = db.transaction()?;
+        encrypt(&tx, &seal, &key)?;
+        tx.execute_batch("DROP TABLE old_clips; DROP TABLE old_snippets; DROP TABLE old_searches;")?;
+        tx.pragma_update(None, "user_version", ENCRYPTED)?;
+        tx.commit()?;
+        // Write the file anew and empty the log: nothing readable stays behind.
+        db.execute_batch("VACUUM")?;
+        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        Ok(Self { db, seal })
     }
 
     /// Record a copied text. Repeats move the existing clip to the top.
@@ -127,20 +241,20 @@ impl Store {
         if text.trim().is_empty() {
             return Ok(None);
         }
-        let hash = hash(&text);
+        let mark = self.seal.mark(&text);
         let existing = self
             .db
-            .query_row("SELECT id FROM clips WHERE hash = ?1 AND text = ?2", params![hash, text], |r| {
-                r.get(0)
-            })
-            .optional()?;
+            .prepare_cached("SELECT id, sealed FROM clips WHERE mark = ?1")?
+            .query_map([mark], |r| Ok((r.get(0)?, self::text(&self.seal, r, 1)?)))?
+            .find_map(|clip: Result<(i64, String)>| clip.ok().filter(|c| c.1 == text))
+            .map(|clip| clip.0);
         let id = if let Some(id) = existing {
             self.touch_clip(id)?;
             id
         } else {
             self.db.execute(
-                "INSERT INTO clips (text, hash, last_used) VALUES (?1, ?2, ?3)",
-                params![text, hash, now_ms()],
+                "INSERT INTO clips (sealed, mark, last_used) VALUES (?1, ?2, ?3)",
+                params![close(&self.seal, &text)?, mark, now_ms()],
             )?;
             self.db.last_insert_rowid()
         };
@@ -161,10 +275,10 @@ impl Store {
     pub fn clips(&self, query: &str, limit: usize) -> Result<Vec<Clip>> {
         let words = words(query);
         let mut statement = self.db.prepare_cached(
-            "SELECT id, text, pinned, last_used FROM clips ORDER BY pinned DESC, last_used DESC, id DESC",
+            "SELECT id, sealed, pinned, last_used FROM clips ORDER BY pinned DESC, last_used DESC, id DESC",
         )?;
         let rows = statement.query_map([], |r| {
-            Ok(Clip { id: r.get(0)?, text: r.get(1)?, pinned: r.get(2)?, last_used: r.get(3)? })
+            Ok(Clip { id: r.get(0)?, text: text(&self.seal, r, 1)?, pinned: r.get(2)?, last_used: r.get(3)? })
         })?;
         rows.filter(|clip| clip.as_ref().map_or(true, |c| matches(&words, &c.text))).take(limit).collect()
     }
@@ -189,10 +303,10 @@ impl Store {
 
     /// Create a snippet, or replace the one with the same name.
     pub fn save_snippet(&self, name: &str, body: &str) -> Result<()> {
+        let id = self.all_snippets()?.into_iter().find(|s| s.name.eq_ignore_ascii_case(name)).map(|s| s.id);
         self.db.execute(
-            "INSERT INTO snippets (name, body) VALUES (?1, ?2)
-             ON CONFLICT(name) DO UPDATE SET body = excluded.body, name = excluded.name",
-            [name, body],
+            "INSERT OR REPLACE INTO snippets (id, name, body) VALUES (?1, ?2, ?3)",
+            params![id, close(&self.seal, name)?, close(&self.seal, body)?],
         )?;
         Ok(())
     }
@@ -202,16 +316,20 @@ impl Store {
         Ok(())
     }
 
+    fn all_snippets(&self) -> Result<Vec<Snippet>> {
+        let mut statement = self.db.prepare_cached("SELECT id, name, body FROM snippets")?;
+        let rows = statement.query_map([], |r| {
+            Ok(Snippet { id: r.get(0)?, name: text(&self.seal, r, 1)?, body: text(&self.seal, r, 2)? })
+        })?;
+        rows.collect()
+    }
+
     pub fn snippets(&self, query: &str, limit: usize) -> Result<Vec<Snippet>> {
         let words = words(query);
-        let mut statement = self.db.prepare_cached("SELECT id, name, body FROM snippets ORDER BY name")?;
-        let rows =
-            statement.query_map([], |r| Ok(Snippet { id: r.get(0)?, name: r.get(1)?, body: r.get(2)? }))?;
-        let mut found: Vec<Snippet> = rows
-            .filter(|s| s.as_ref().map_or(true, |s| matches(&words, &format!("{} {}", s.name, s.body))))
-            .collect::<Result<_>>()?;
+        let mut found = self.all_snippets()?;
+        found.retain(|s| matches(&words, &format!("{} {}", s.name, s.body)));
         // Name matches before body matches.
-        found.sort_by_key(|s| !matches(&words, &s.name));
+        found.sort_by_cached_key(|s| (!matches(&words, &s.name), s.name.clone()));
         found.truncate(limit);
         Ok(found)
     }
@@ -219,13 +337,12 @@ impl Store {
     /// Remember a search that led to something.
     pub fn record_search(&self, text: &str) -> Result<()> {
         self.db.execute(
-            "INSERT INTO searches (text, last_used) VALUES (?1, ?2)
-             ON CONFLICT(text) DO UPDATE SET text = excluded.text, last_used = excluded.last_used",
-            params![text, now_ms()],
+            "INSERT OR REPLACE INTO searches (mark, sealed, last_used) VALUES (?1, ?2, ?3)",
+            params![search_mark(&self.seal, text), close(&self.seal, text)?, now_ms()],
         )?;
         self.db.execute(
-            "DELETE FROM searches WHERE text NOT IN
-             (SELECT text FROM searches ORDER BY last_used DESC LIMIT ?1)",
+            "DELETE FROM searches WHERE mark NOT IN
+             (SELECT mark FROM searches ORDER BY last_used DESC LIMIT ?1)",
             [MOST_SEARCHES],
         )?;
         Ok(())
@@ -234,8 +351,8 @@ impl Store {
     /// Newest first.
     pub fn searches(&self, limit: usize) -> Result<Vec<String>> {
         self.db
-            .prepare_cached("SELECT text FROM searches ORDER BY last_used DESC LIMIT ?1")?
-            .query_map([limit as i64], |r| r.get(0))?
+            .prepare_cached("SELECT sealed FROM searches ORDER BY last_used DESC LIMIT ?1")?
+            .query_map([limit as i64], |r| text(&self.seal, r, 0))?
             .collect()
     }
 
@@ -302,7 +419,7 @@ mod tests {
         let store = Store::open(&path).unwrap();
         assert_eq!(texts(&store, ""), ["kept"]);
         let version: i64 = store.db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(version, SCHEMA.len() as i64);
+        assert_eq!(version, ENCRYPTED);
     }
 
     #[test]
@@ -388,13 +505,74 @@ mod tests {
         assert!(store.searches(9).unwrap().is_empty());
     }
 
+    /// Everything that is on the disk, whatever file it is in.
+    fn on_disk(folder: &Path) -> Vec<u8> {
+        let files = std::fs::read_dir(folder).unwrap().flatten();
+        files.flat_map(|f| std::fs::read(f.path()).unwrap()).collect()
+    }
+
+    fn holds(data: &[u8], text: &str) -> bool {
+        data.windows(text.len()).any(|w| w.eq_ignore_ascii_case(text.as_bytes()))
+    }
+
+    #[test]
+    fn nothing_readable_is_left_on_the_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rustydash.db");
+        let long = "SECRET-long ".repeat(2000);
+        {
+            // As the versions before wrote it.
+            let db = Connection::open(&path).unwrap();
+            db.pragma_update(None, "journal_mode", "WAL").unwrap();
+            for (step, sql) in (1..).zip(SCHEMA) {
+                db.execute_batch(sql).unwrap();
+                db.pragma_update(None, "user_version", step).unwrap();
+            }
+            let add = "INSERT INTO clips (text, hash, pinned, last_used) VALUES (?1, 1, ?2, ?3)";
+            db.execute(add, params!["SECRET-clip", true, 5]).unwrap();
+            db.execute(add, params![long, false, 7]).unwrap();
+            db.execute("INSERT INTO snippets (name, body) VALUES ('SECRET-name', 'SECRET-body')", [])
+                .unwrap();
+            db.execute("INSERT INTO searches VALUES ('SECRET-search', 9)", []).unwrap();
+            db.execute("INSERT INTO usage VALUES ('C:\\\\kept', 3, 9)", []).unwrap();
+        }
+        assert!(holds(&on_disk(dir.path()), "secret-"));
+        for _ in 0..2 {
+            let (store, is_new) = Store::open_or_begin(&path).unwrap();
+            assert!(!is_new && !holds(&on_disk(dir.path()), "secret-"));
+            let clips = store.clips("", 9).unwrap();
+            assert_eq!((&*clips[0].text, clips[0].pinned, clips[0].last_used), ("SECRET-clip", true, 5));
+            assert_eq!(clips[1].text, long);
+            assert_eq!(store.snippets("name", 9).unwrap()[0].body, "SECRET-body");
+            assert_eq!(
+                (store.searches(9).unwrap(), store.recent(9).unwrap().len()),
+                (vec!["SECRET-search".into()], 1)
+            );
+        }
+        let store = Store::open(&path).unwrap();
+        store.add_clip("SECRET-clip", 9).unwrap();
+        store.add_clip("SECRET-new", 9).unwrap();
+        store.save_snippet("SECRET-NAME", "SECRET-other").unwrap();
+        store.record_search("SECRET-SEARCH").unwrap();
+        assert_eq!((store.clips("", 9).unwrap().len(), store.snippets("", 9).unwrap().len()), (3, 1));
+        assert_eq!(store.searches(9).unwrap(), ["SECRET-SEARCH"]);
+        assert!(!holds(&on_disk(dir.path()), "secret-"));
+
+        // As if it came from another PC: nothing is thrown away.
+        store.db.execute("UPDATE lock SET key = x'0102'", []).unwrap();
+        drop(store);
+        let (store, is_new) = Store::open_or_begin(&path).unwrap();
+        assert!(is_new && store.clips("", 9).unwrap().is_empty());
+        assert!(dir.path().join("rustydash.unreadable-1.db").is_file());
+    }
+
     #[test]
     fn older_databases_are_upgraded() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(SCHEMA[0]).unwrap();
         db.pragma_update(None, "user_version", 1).unwrap();
         db.execute("INSERT INTO snippets (name, body) VALUES ('a', 'b')", []).unwrap();
-        let store = Store::init(db).unwrap();
+        let store = Store::init(db, false).unwrap();
         store.record_search("x").unwrap();
         assert_eq!((store.snippets("", 9).unwrap().len(), store.searches(9).unwrap().len()), (1, 1));
     }

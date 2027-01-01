@@ -8,13 +8,12 @@ mod capture;
 mod input;
 mod socket;
 
-use std::io::{Cursor, ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use parking_lot::{Condvar, Mutex};
+use parking_lot::{Condvar, Mutex, MutexGuard};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::Power::{
     ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
@@ -24,10 +23,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::phone::http::json;
+use crate::phone::tls::Wire;
 use crate::windows::{self, WindowId};
 use capture::{Camera, Place, Seen, Target, Trouble, compress, is_in_front, screens};
 use input::Button;
-use socket::{BINARY, Message, TEXT};
+use socket::{BINARY, CLOSE, Message, PONG, TEXT};
 
 pub const PAGE: &str = include_str!("page.html");
 
@@ -55,18 +55,48 @@ struct View {
     touched: Instant,
 }
 
-struct Session {
-    out: Mutex<TcpStream>,
+struct Session<'a> {
+    /// Encrypted in both directions by one piece of state.
+    wire: Mutex<&'a mut Wire>,
+    /// One message after the other.
+    turn: Mutex<()>,
     view: Mutex<View>,
     changed: Condvar,
     is_over: AtomicBool,
 }
 
-impl Session {
+impl Session<'_> {
     fn send(&self, kind: u8, data: &[u8]) {
-        if socket::write(&mut *self.out.lock(), kind, data).is_err() {
-            self.end();
+        let _turn = self.turn.lock();
+        // What the phone says is read between two pieces of a large picture.
+        for piece in socket::pack(kind, data).chunks(16 * 1024) {
+            let mut wire = self.wire.lock();
+            if wire.write_all(piece).is_err() {
+                return self.end();
+            }
+            MutexGuard::unlock_fair(wire);
         }
+    }
+
+    /// Everything that has arrived; false when the connection is over.
+    fn hear(&self, tcp: &TcpStream, heard: &mut Vec<u8>) -> bool {
+        let mut part = [0; 4096];
+        let mut wire = self.wire.lock();
+        if tcp.set_nonblocking(true).is_err() {
+            return false;
+        }
+        let goes_on = loop {
+            match wire.read(&mut part) {
+                Ok(0) => break false,
+                Ok(count) => heard.extend_from_slice(&part[..count]),
+                Err(e) => break e.kind() == ErrorKind::WouldBlock,
+            }
+            // More than the longest message, and the phone does not wait.
+            if heard.len() > 1024 * 1024 {
+                break false;
+            }
+        };
+        tcp.set_nonblocking(false).is_ok() && goes_on
     }
 
     fn tell(&self, name: &str, value: &str) {
@@ -112,9 +142,9 @@ impl Session {
 /// Answer the request of the page and stay with it until it goes away.
 /// `goes_on` ends it from this side, `alive` hears about every sign of life.
 pub fn serve(
-    stream: &mut TcpStream,
+    wire: &mut Wire,
     key: &str,
-    early: Vec<u8>,
+    mut heard: Vec<u8>,
     goes_on: &(dyn Fn() -> bool + Sync),
     alive: &dyn Fn(),
 ) {
@@ -124,14 +154,16 @@ pub fn serve(
         socket::accept(key)
     );
     // Small messages must not wait for more.
-    let _ = stream.set_nodelay(true);
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
-    let Ok(out) = stream.try_clone() else { return };
-    if stream.write_all(greeting.as_bytes()).is_err() {
+    let Ok(tcp) = wire.get_ref().stream.try_clone() else { return };
+    let _ = tcp.set_nodelay(true);
+    let _ = tcp.set_write_timeout(Some(Duration::from_secs(10)));
+    let _ = tcp.set_read_timeout(Some(Duration::from_millis(500)));
+    if wire.write_all(greeting.as_bytes()).is_err() {
         return;
     }
-    let session = Arc::new(Session {
-        out: Mutex::new(out),
+    let session = Session {
+        wire: Mutex::new(wire),
+        turn: Mutex::new(()),
         view: Mutex::new(View {
             target: Target::Screen(0),
             quality: 1,
@@ -143,56 +175,59 @@ pub fn serve(
         }),
         changed: Condvar::new(),
         is_over: AtomicBool::new(false),
-    });
+    };
     std::thread::scope(|scope| {
         scope.spawn(|| {
             show(&session, goes_on);
             session.end();
-            let _ = socket::close(&mut *session.out.lock());
-            let _ = session.out.lock().shutdown(std::net::Shutdown::Both);
+            session.send(CLOSE, &[]);
+            let _ = tcp.shutdown(std::net::Shutdown::Both);
         });
         session.tell_targets();
         let mut hands = Hands { session: &session, held: Vec::new(), pressed: Vec::new() };
-        let stream = &*stream;
-        let mut early = Cursor::new(early);
-        let mut heard = Instant::now();
-        while !session.is_over.load(Ordering::Relaxed) {
+        let mut last = Instant::now();
+        // Something may have come along with the request.
+        let mut is_new = true;
+        'over: while !session.is_over.load(Ordering::Relaxed) {
+            if is_new {
+                is_new = false;
+                let goes_on = session.hear(&tcp, &mut heard);
+                loop {
+                    match socket::take(&mut heard) {
+                        Ok(Some(message)) => {
+                            last = Instant::now();
+                            match message {
+                                Message::Text(line) => {
+                                    alive();
+                                    hands.obey(&line);
+                                }
+                                Message::Ping(data) => session.send(PONG, &data),
+                                Message::Pong => {}
+                            }
+                        }
+                        Ok(None) if goes_on => break,
+                        _ => break 'over,
+                    }
+                }
+            }
             // Windows does not wake a thread that reads when the connection
             // ends on this side, so it only looks whether there is something.
-            if early.position() == early.get_ref().len() as u64 {
-                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-                match stream.peek(&mut [0]) {
-                    Ok(0) => break,
-                    Ok(_) => {}
-                    Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
-                        if heard.elapsed() > SILENCE {
-                            break;
-                        }
-                        continue;
+            match tcp.peek(&mut [0]) {
+                Ok(0) => break,
+                Ok(_) => is_new = true,
+                Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                    if last.elapsed() > SILENCE {
+                        break;
                     }
-                    Err(_) => break,
                 }
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-            }
-            heard = Instant::now();
-            let mut from = Read::by_ref(&mut early).chain(stream);
-            match socket::read(&mut from) {
-                Some(Message::Text(line)) => {
-                    alive();
-                    hands.obey(&line);
-                }
-                Some(Message::Ping(data)) => {
-                    let _ = socket::pong(&mut *session.out.lock(), &data);
-                }
-                Some(Message::Pong) => {}
-                None => break,
+                Err(_) => break,
             }
         }
         session.end();
     });
 }
 
-fn show(session: &Session, goes_on: &dyn Fn() -> bool) {
+fn show(session: &Session<'_>, goes_on: &dyn Fn() -> bool) {
     // SAFETY: no preconditions. Ends with this thread.
     unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) };
     let (mut camera, mut seen) = (Camera::default(), Seen::default());
@@ -301,7 +336,7 @@ fn is_protected() -> bool {
 
 /// Does what the phone says, and lets go of everything at the end.
 struct Hands<'a> {
-    session: &'a Session,
+    session: &'a Session<'a>,
     held: Vec<u16>,
     pressed: Vec<Button>,
 }

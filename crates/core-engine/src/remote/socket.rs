@@ -1,14 +1,14 @@
 //! Just enough of WebSocket (RFC 6455) for one page of our own.
 
-use std::io::{self, Read, Write};
+use std::io::Read;
 
 const LONGEST: u64 = 256 * 1024;
 
 pub const TEXT: u8 = 1;
 pub const BINARY: u8 = 2;
-const CLOSE: u8 = 8;
+pub const CLOSE: u8 = 8;
 const PING: u8 = 9;
-const PONG: u8 = 10;
+pub const PONG: u8 = 10;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Message {
@@ -22,8 +22,31 @@ pub fn accept(key: &str) -> String {
     base64(&sha1(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes()))
 }
 
+/// Take one message from the front, if it is there as a whole. An error means
+/// that the rest makes no sense.
+pub fn take(data: &mut Vec<u8>) -> Result<Option<Message>, ()> {
+    let Some(&second) = data.get(1) else { return Ok(None) };
+    let (head, length) = match second & 0x7F {
+        126 if data.len() < 4 => return Ok(None),
+        126 => (4, usize::from(u16::from_be_bytes([data[2], data[3]]))),
+        127 if data.len() < 10 => return Ok(None),
+        127 => (10, usize::try_from(u64::from_be_bytes(std::array::from_fn(|i| data[i + 2]))).or(Err(()))?),
+        length => (2, usize::from(length)),
+    };
+    if length as u64 > LONGEST {
+        return Err(());
+    }
+    let whole = head + 4 + length;
+    if second & 0x80 != 0 && data.len() < whole {
+        return Ok(None);
+    }
+    let message = read(&mut &data[..]).ok_or(())?;
+    data.drain(..whole);
+    Ok(Some(message))
+}
+
 /// `None` when the connection is over or makes no sense.
-pub fn read(from: &mut impl Read) -> Option<Message> {
+fn read(from: &mut impl Read) -> Option<Message> {
     let mut head = [0; 2];
     from.read_exact(&mut head).ok()?;
     let mut length = u64::from(head[1] & 0x7F);
@@ -55,8 +78,10 @@ pub fn read(from: &mut impl Read) -> Option<Message> {
     }
 }
 
-pub fn write(to: &mut impl Write, kind: u8, data: &[u8]) -> io::Result<()> {
-    let mut head = vec![0x80 | kind];
+/// A whole message, as it travels.
+pub fn pack(kind: u8, data: &[u8]) -> Vec<u8> {
+    let mut head = Vec::with_capacity(data.len() + 10);
+    head.push(0x80 | kind);
     match data.len() {
         length @ 0..126 => head.push(length as u8),
         length @ 126..=0xFFFF => {
@@ -70,16 +95,7 @@ pub fn write(to: &mut impl Write, kind: u8, data: &[u8]) -> io::Result<()> {
     }
     // In one piece, or the head would travel alone.
     head.extend_from_slice(data);
-    to.write_all(&head)?;
-    to.flush()
-}
-
-pub fn pong(to: &mut impl Write, data: &[u8]) -> io::Result<()> {
-    write(to, PONG, data)
-}
-
-pub fn close(to: &mut impl Write) -> io::Result<()> {
-    write(to, CLOSE, &[])
+    head
 }
 
 /// Only for the greeting, which has nothing to do with security.
@@ -156,9 +172,22 @@ mod tests {
         assert_eq!(read(&mut &masked[..8]), None);
         assert_eq!(read(&mut &[0x81, 0x05, b'H', b'e', b'l', b'l', b'o'][..]), None, "not masked");
         assert_eq!(read(&mut &[0x81, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0][..]), None, "far too long");
+        // In pieces, and two at once.
+        let mut data = Vec::new();
+        for (index, byte) in masked.iter().enumerate() {
+            assert_eq!(take(&mut data), Ok(None), "{index}");
+            data.push(*byte);
+        }
+        data.extend(masked);
+        data.push(0x81);
+        for _ in 0..2 {
+            assert_eq!(take(&mut data), Ok(Some(Message::Text("Hello".into()))));
+        }
+        assert_eq!((take(&mut data), data.len()), (Ok(None), 1));
+        assert_eq!(take(&mut vec![0x81, 0x05, b'H', b'e', b'l', b'l', b'o']), Err(()));
+        assert_eq!(take(&mut vec![0x81, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0]), Err(()));
         for length in [5, 126, 70_000] {
-            let mut out = Vec::new();
-            write(&mut out, BINARY, &vec![7; length]).unwrap();
+            let out = pack(BINARY, &vec![7; length]);
             assert_eq!(out[0], 0x82);
             assert_eq!(
                 out.len() - length,

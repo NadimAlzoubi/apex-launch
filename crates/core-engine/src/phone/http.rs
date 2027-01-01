@@ -2,7 +2,7 @@
 //! connection closed.
 
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::time::Instant;
 
 const LONGEST_HEAD: usize = 16 * 1024;
 
@@ -23,7 +23,8 @@ pub struct Request {
 }
 
 impl Request {
-    pub fn read(from: &mut impl Read) -> Option<Self> {
+    /// Gives up at `until`, however often a few more bytes arrive.
+    pub fn read(from: &mut impl Read, until: Instant) -> Option<Self> {
         let mut data = Vec::new();
         let mut part = [0; 4096];
         let end = loop {
@@ -34,7 +35,7 @@ impl Request {
             if let Some(at) = data[start..].windows(4).position(|w| w == b"\r\n\r\n") {
                 break start + at;
             }
-            if data.len() > LONGEST_HEAD {
+            if data.len() > LONGEST_HEAD || Instant::now() > until {
                 return None;
             }
         };
@@ -139,7 +140,7 @@ pub fn head(status: &str, kind: &str, length: u64, more: &str) -> String {
 }
 
 /// For a picture whose address changes when the picture does.
-pub fn answer_to_keep(to: &mut TcpStream, kind: &str, body: &[u8]) {
+pub fn answer_to_keep(to: &mut impl Write, kind: &str, body: &[u8]) {
     let head = any_head("200 OK", kind, body.len() as u64, "Cache-Control: private, max-age=604800\r\n");
     let _ = to.write_all(head.as_bytes()).and_then(|()| to.write_all(body)).and_then(|()| to.flush());
 }
@@ -152,12 +153,18 @@ fn any_head(status: &str, kind: &str, length: u64, more: &str) -> String {
     )
 }
 
-pub fn answer(to: &mut TcpStream, status: &str, kind: &str, body: &[u8]) {
-    let policy = "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; \
-                  style-src 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self'; \
-                  connect-src 'self' ws: http:; \
-                  base-uri 'none'; form-action 'none'\r\n";
-    let _ = to.write_all(head(status, kind, body.len() as u64, policy).as_bytes());
+pub fn answer(to: &mut impl Write, status: &str, kind: &str, body: &[u8]) {
+    answer_page(to, status, kind, body, "'self' wss:");
+}
+
+/// `reach`: where the page may connect to.
+pub fn answer_page(to: &mut impl Write, status: &str, kind: &str, body: &[u8], reach: &str) {
+    let policy = format!(
+        "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; \
+         style-src 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self'; \
+         connect-src {reach}; base-uri 'none'; form-action 'none'\r\n"
+    );
+    let _ = to.write_all(head(status, kind, body.len() as u64, &policy).as_bytes());
     let _ = to.write_all(body);
     let _ = to.flush();
 }
@@ -165,11 +172,16 @@ pub fn answer(to: &mut TcpStream, status: &str, kind: &str, body: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    fn read(from: &mut impl Read) -> Option<Request> {
+        Request::read(from, Instant::now() + Duration::from_secs(60))
+    }
 
     #[test]
     fn requests() {
         let text = "POST /x/file?name=%D9%85%20a.txt&n=2 HTTP/1.1\r\nHost: a\r\ncontent-length: 3\r\n\r\nabc";
-        let request = Request::read(&mut text.as_bytes()).unwrap();
+        let request = read(&mut text.as_bytes()).unwrap();
         assert_eq!((&*request.method, &*request.path, request.length), ("POST", "/x/file", Some(3)));
         assert_eq!(request.parameter("name").as_deref(), Some("م a.txt"));
         assert_eq!((request.parameter("m"), &*request.body), (None, &b"abc"[..]));
@@ -182,9 +194,21 @@ mod tests {
             "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n",
             "POST / HTTP/1.1\r\nContent-Length: -1\r\n\r\n",
         ] {
-            assert_eq!(Request::read(&mut bad.as_bytes()), None, "{bad}");
+            assert_eq!(read(&mut bad.as_bytes()), None, "{bad}");
         }
-        assert_eq!(Request::read(&mut "x".repeat(100_000).as_bytes()), None);
+        assert_eq!(read(&mut "x".repeat(100_000).as_bytes()), None);
+        // One byte after the other, for ever.
+        let begun = Instant::now();
+        let mut slow = std::io::repeat(b'x').take(u64::MAX);
+        struct Slow<'a>(&'a mut dyn Read);
+        impl Read for Slow<'_> {
+            fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+                std::thread::sleep(Duration::from_millis(5));
+                self.0.read(&mut to[..1])
+            }
+        }
+        assert_eq!(Request::read(&mut Slow(&mut slow), begun + Duration::from_millis(50)), None);
+        assert!(begun.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

@@ -1,8 +1,8 @@
 //! What the web page on the phone can ask for.
 
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,13 +10,25 @@ use std::time::{Duration, Instant};
 
 use super::files::{self, Work};
 use super::http::{self, Request, answer, json};
-use super::{Order, Progress, Received, Shared, Thumbnail};
+use super::tls::{Tcp, Wire};
+use super::{Asking, Order, Progress, Received, Shared, Thumbnail};
 use crate::desk::{free_name, free_place, mark_as_foreign, name_of, safe_name};
 use crate::toolbox::img2pdf::{self, Paper};
 
 const PAGE: &str = include_str!("page.html");
+/// What everybody sees who has not shown a secret.
+const DOOR: &str = include_str!("door.html");
 const ICON: &[u8] = include_bytes!("icon.png");
-const MOST_CONNECTIONS: usize = 32;
+const MOST_CONNECTIONS: usize = 96;
+/// From one address, without a secret. Browsers open six at once.
+const MOST_STRANGERS: usize = 12;
+/// For everything before the secret is known to be right.
+const HEAD_PATIENCE: Duration = Duration::from_secs(8);
+/// How long somebody at the PC may think about a phone. Phones give up after
+/// a minute.
+const ANSWER_PATIENCE: Duration = Duration::from_secs(50);
+/// Wrong passwords or refusals, until the code is good for nothing.
+const MOST_MISSES: u32 = 5;
 const LONGEST_TEXT: u64 = 1024 * 1024;
 const LONGEST_ADDRESS: u64 = 16 * 1024;
 const LARGEST_SCAN: u64 = 40 * 1024 * 1024;
@@ -26,12 +38,21 @@ const PATIENCE: Duration = Duration::from_secs(45);
 /// Windows goes to sleep in the middle of a film unless it hears from us.
 const STAY_AWAKE: Duration = Duration::from_secs(20);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Way {
+    /// Seen the code, and nothing more: may only ask to come in.
+    Invited,
+    /// Came in with the code and a password, or was let in at the PC.
+    Admitted,
+    Trusted,
+}
+
 /// One request, and by which way it came in.
 struct Visit<'a> {
     shared: &'a Arc<Shared>,
     /// Of the door.
     stopped: &'a AtomicBool,
-    is_trusted: bool,
+    way: Way,
     /// The address of this PC that the phone used.
     address: Ipv4Addr,
     secret: String,
@@ -43,18 +64,28 @@ impl Visit<'_> {
         if self.stopped.load(Ordering::Relaxed) {
             return false;
         }
-        if self.is_trusted {
-            return shared.open_at.lock().contains(&self.address) && shared.trust.admits(&self.secret);
+        let session = shared.session.lock();
+        match self.way {
+            Way::Trusted => {
+                drop(session);
+                shared.open_at.lock().contains(&self.address) && shared.trust.admits(&self.secret)
+            }
+            Way::Invited => session.as_ref().is_some_and(|s| is_same(&self.secret, &s.code.secret)),
+            Way::Admitted => {
+                session.as_ref().is_some_and(|s| s.passes.iter().any(|pass| is_same(&self.secret, pass)))
+            }
         }
-        shared.session.lock().as_ref().is_some_and(|s| is_same(&self.secret, &s.code.secret))
     }
 
     fn touch(&self) {
         let now = Instant::now();
-        if !self.is_trusted
+        if self.way != Way::Trusted
             && let Some(session) = &mut *self.shared.session.lock()
         {
             session.used = now;
+        }
+        if self.way == Way::Invited {
+            return;
         }
         let was_gone = self.shared.seen.lock().replace(now).is_none_or(|t| t.elapsed() > super::GONE_AFTER);
         if was_gone {
@@ -71,12 +102,12 @@ pub fn listen(
     stopped: &Arc<AtomicBool>,
     only: Option<Ipv4Addr>,
 ) {
-    let is_trusted = only.is_none();
+    let way = if only.is_none() { Way::Trusted } else { Way::Admitted };
     for connection in listener.incoming() {
         if stopped.load(Ordering::Relaxed) {
             break;
         }
-        let Ok(mut stream) = connection else {
+        let Ok(stream) = connection else {
             std::thread::sleep(Duration::from_millis(50));
             continue;
         };
@@ -86,21 +117,73 @@ pub fn listen(
         if only.map_or_else(|| !shared.open_at.lock().contains(&address), |only| only != address) {
             continue;
         }
-        if shared.connections.fetch_add(1, Ordering::Relaxed) >= MOST_CONNECTIONS {
-            shared.connections.fetch_sub(1, Ordering::Relaxed);
-            continue;
-        }
+        let Some(slot) = Slot::take(shared, &stream) else { continue };
         let (shared, stopped) = (shared.clone(), stopped.clone());
         std::thread::spawn(move || {
-            let _ = stream.set_read_timeout(Some(PATIENCE));
-            let _ = stream.set_write_timeout(Some(PATIENCE));
-            if let Some(request) = Request::read(&mut stream) {
-                let mut visit =
-                    Visit { shared: &shared, stopped: &stopped, is_trusted, address, secret: String::new() };
-                handle(&mut stream, request, &mut visit);
+            let _ = stream.set_read_timeout(Some(HEAD_PATIENCE));
+            let _ = stream.set_write_timeout(Some(HEAD_PATIENCE));
+            let until = Instant::now() + HEAD_PATIENCE;
+            // The first byte of every encrypted connection.
+            let mut first = [0];
+            let is_encrypted = matches!(stream.peek(&mut first), Ok(1)) && first == [0x16];
+            let mut tcp = Tcp { stream, until: Some(until) };
+            if !is_encrypted {
+                if let Some(request) = Request::read(&mut tcp, until) {
+                    show_door(&mut tcp, &request, &shared);
+                }
+                return;
             }
-            shared.connections.fetch_sub(1, Ordering::Relaxed);
+            let Some(mut wire) = shared.identity.accept(tcp) else { return };
+            if let Some(request) = Request::read(&mut wire, until) {
+                let mut visit =
+                    Visit { shared: &shared, stopped: &stopped, way, address, secret: String::new() };
+                handle(&mut wire, request, &mut visit, slot);
+                let _ = wire.shutdown();
+            }
         });
+    }
+}
+
+/// The place of one connection among those that are open at the same time.
+struct Slot {
+    shared: Arc<Shared>,
+    /// Until it has shown a secret, so that nobody can keep phones out by
+    /// connecting and waiting.
+    stranger: Option<IpAddr>,
+}
+
+impl Slot {
+    fn take(shared: &Arc<Shared>, stream: &TcpStream) -> Option<Self> {
+        let from = stream.peer_addr().ok()?.ip();
+        let mut strangers = shared.strangers.lock();
+        let count = strangers.entry(from).or_default();
+        if *count >= MOST_STRANGERS || shared.connections.load(Ordering::Relaxed) >= MOST_CONNECTIONS {
+            if *count == 0 {
+                strangers.remove(&from);
+            }
+            return None;
+        }
+        *count += 1;
+        shared.connections.fetch_add(1, Ordering::Relaxed);
+        Some(Self { shared: shared.clone(), stranger: Some(from) })
+    }
+
+    fn is_known(&mut self) {
+        let Some(from) = self.stranger.take() else { return };
+        let mut strangers = self.shared.strangers.lock();
+        if let Some(count) = strangers.get_mut(&from) {
+            *count -= 1;
+            if *count == 0 {
+                strangers.remove(&from);
+            }
+        }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.is_known();
+        self.shared.connections.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -116,26 +199,132 @@ fn is_same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (a, b)| d | (a ^ b)) == 0
 }
 
-fn handle(stream: &mut TcpStream, mut request: Request, visit: &mut Visit) {
+/// The page in front of everything. It is the same for all, and the only thing
+/// that is ever sent without encryption.
+fn show_door(stream: &mut impl Write, request: &Request, shared: &Shared) {
+    if request.method != "GET" {
+        return answer(stream, "404 Not Found", "text/plain", b"");
+    }
+    if request.path == "/hello" {
+        return answer(stream, "200 OK", "text/plain", b"");
+    }
+    let name = super::trust::local_name().unwrap_or_default();
+    let page = in_language(DOOR, shared).replace("{{name}}", &name);
+    http::answer_page(stream, "200 OK", HTML, page.as_bytes(), "'self' http: https:");
+}
+
+const HTML: &str = "text/html; charset=utf-8";
+
+fn in_language(page: &str, shared: &Shared) -> String {
+    let is_arabic = shared.arabic.load(Ordering::Relaxed);
+    page.replace("{{lang}}", if is_arabic { "ar" } else { "en" })
+        .replace("{{dir}}", if is_arabic { "rtl" } else { "ltr" })
+}
+
+/// Ask to come in: with the password, or by asking at the PC when there is none.
+fn enter(stream: &mut Wire, request: &mut Request, visit: &Visit) -> Result<String, String> {
+    const OVER: &str = "This code is no longer valid";
+    let shared = visit.shared;
+    if shared.trust.has_password() {
+        let mut password = Vec::new();
+        body(stream, request, super::trust::LONGEST_PASSWORD as u64, &mut password, visit)?;
+        let _one_by_one = shared.entering.lock();
+        if !visit.is_allowed() {
+            return Err(OVER.into());
+        }
+        if !std::str::from_utf8(&password).is_ok_and(|p| shared.trust.is_password(p)) {
+            return Err(miss(visit, "Wrong password", "Somebody tried too many wrong passwords"));
+        }
+    } else {
+        let name = super::trust::clean(&request.parameter("name").unwrap_or_default());
+        let check = check_in(request)?;
+        if let Err(why) = ask_about(&name, &check, false, stream, visit) {
+            if why != REFUSED {
+                return Err(why);
+            }
+            return Err(miss(visit, REFUSED, "You refused several phones"));
+        }
+    }
+    let pass = super::secret()?;
+    match &mut *shared.session.lock() {
+        Some(session) if is_same(&session.code.secret, &visit.secret) => session.passes.push(pass.clone()),
+        _ => return Err(OVER.into()),
+    }
+    shared.host.changed();
+    let page = if shared.remote.load(Ordering::Relaxed) { "screen" } else { "" };
+    Ok(format!("{{\"path\":{}}}", json(&format!("/{pass}/{page}"))))
+}
+
+/// Not let in. After a few times the code is closed, for the reason `why`.
+fn miss(visit: &Visit, answer: &str, why: &str) -> String {
+    let mut session = visit.shared.session.lock();
+    let Some(s) = session.as_mut().filter(|s| is_same(&s.code.secret, &visit.secret)) else {
+        return answer.into();
+    };
+    s.misses += 1;
+    if s.misses < MOST_MISSES {
+        return answer.into();
+    }
+    *session = None;
+    drop(session);
+    *visit.shared.closed.lock() = Some(why.into());
+    visit.shared.host.changed();
+    "Too many tries. Make a new code on the computer".into()
+}
+
+/// The digits that the phone shows while it waits.
+fn check_in(request: &Request) -> Result<String, String> {
+    let check = request.parameter("check").unwrap_or_default();
+    if check.len() != 3 || !check.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("Load this page again".into());
+    }
+    Ok(check)
+}
+
+fn handle(stream: &mut Wire, mut request: Request, visit: &mut Visit, mut slot: Slot) {
     let mut parts = request.path.trim_start_matches('/').splitn(2, '/');
     let (secret, route) = (parts.next().unwrap_or_default(), parts.next().map(str::to_owned));
     secret.clone_into(&mut visit.secret);
+    if visit.way == Way::Admitted
+        && let Some(route @ ("door" | "enter")) = route.as_deref()
+    {
+        visit.way = Way::Invited;
+        if !visit.is_allowed() {
+            return answer(stream, "404 Not Found", "text/plain", b"");
+        }
+        // Still a stranger, but one that is waited for.
+        stream.get_mut().until = Some(Instant::now() + ANSWER_PATIENCE + HEAD_PATIENCE);
+        let result = match (&*request.method, route) {
+            ("GET", "door") => {
+                let need = if visit.shared.trust.has_password() { "password" } else { "yes" };
+                Ok(format!("{{\"need\":\"{need}\"}}"))
+            }
+            ("POST", "enter") => enter(stream, &mut request, visit),
+            _ => Err("Which way?".into()),
+        };
+        return reply(stream, result);
+    }
+    // Without a secret, or with an old one in the address of a page.
+    let is_page = secret == "hello" || matches!(route.as_deref(), None | Some("" | "screen"));
     let Some(route) = route.filter(|_| visit.is_allowed()) else {
-        return answer(stream, "404 Not Found", "text/plain", b"");
+        return if is_page {
+            show_door(stream, &request, visit.shared)
+        } else {
+            answer(stream, "404 Not Found", "text/plain", b"")
+        };
     };
+    slot.is_known();
+    stream.get_mut().until = None;
+    let _ = stream.get_ref().stream.set_read_timeout(Some(PATIENCE));
+    let _ = stream.get_ref().stream.set_write_timeout(Some(PATIENCE));
     visit.touch();
     let shared = visit.shared;
-    const JSON: &str = "application/json";
     let done = |result: Result<(), String>| result.map(|()| "{}".to_owned());
     let result = match (&*request.method, &*route) {
         ("GET", "live") => return show_screen(stream, request, visit),
         ("GET", "" | "screen") => {
-            let is_arabic = shared.arabic.load(Ordering::Relaxed);
             let page = if route.is_empty() { PAGE } else { crate::remote::PAGE };
-            let page = page
-                .replace("{{lang}}", if is_arabic { "ar" } else { "en" })
-                .replace("{{dir}}", if is_arabic { "rtl" } else { "ltr" });
-            return answer(stream, "200 OK", "text/html; charset=utf-8", page.as_bytes());
+            return answer(stream, "200 OK", HTML, in_language(page, shared).as_bytes());
         }
         ("GET", "icon.png") => return answer(stream, "200 OK", "image/png", ICON),
         ("GET", "state") => Ok(state(visit)),
@@ -181,7 +370,7 @@ fn handle(stream: &mut TcpStream, mut request: Request, visit: &mut Visit) {
                 _ => return answer(stream, "404 Not Found", "text/plain", b""),
             }
         }
-        ("POST", "trust") => trust(&request, visit),
+        ("POST", "trust") => trust(stream, &request, visit),
         ("POST", "download") => done(order_download(stream, &mut request, visit)),
         ("POST", "file") => done(receive_file(stream, &mut request, visit)),
         ("POST", "text") => done(receive_text(stream, &mut request, visit)),
@@ -196,8 +385,12 @@ fn handle(stream: &mut TcpStream, mut request: Request, visit: &mut Visit) {
         ("POST", "stop") => done(files::stop(&request, shared)),
         _ => return answer(stream, "404 Not Found", "text/plain", b""),
     };
+    reply(stream, result);
+}
+
+fn reply(stream: &mut Wire, result: Result<String, String>) {
     match result {
-        Ok(text) => answer(stream, "200 OK", JSON, text.as_bytes()),
+        Ok(text) => answer(stream, "200 OK", "application/json", text.as_bytes()),
         Err(why) => answer(stream, "400 Bad Request", "text/plain; charset=utf-8", why.as_bytes()),
     }
 }
@@ -207,13 +400,60 @@ fn number_in(route: &str) -> Option<u64> {
     route.split('/').nth(1)?.parse().ok()
 }
 
-/// Make this phone a trusted one, and tell where it finds the page from now on.
-fn trust(request: &Request, visit: &Visit) -> Result<String, String> {
+const REFUSED: &str = "Not allowed on the computer";
+
+/// Wait until somebody at the PC has said yes: to this visit, or to `is_lasting`
+/// trust.
+fn ask_about(name: &str, check: &str, is_lasting: bool, stream: &Wire, visit: &Visit) -> Result<(), String> {
     let shared = visit.shared;
-    if !may_be_trusted(visit) {
-        return Err("Switch on trusted phones on the computer first".into());
+    if shared.is_watched.load(Ordering::Relaxed) {
+        return Err("End the screen control first".into());
     }
-    let secret = shared.trust.add(&request.parameter("name").unwrap_or_default())?;
+    let since = Instant::now();
+    {
+        let mut asking = shared.asking.lock();
+        if asking.is_some() {
+            return Err("Another phone is waiting for an answer".into());
+        }
+        *asking = Some(Asking { name: name.into(), is_lasting, check: check.into(), since, answer: None });
+    }
+    shared.host.changed();
+    let tcp = &stream.get_ref().stream;
+    let _ = tcp.set_read_timeout(Some(Duration::from_millis(200)));
+    let answer = loop {
+        // Nothing more comes from the phone but its farewell.
+        let is_gone = match tcp.peek(&mut [0]) {
+            Ok(_) => true,
+            Err(e) => !matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut),
+        };
+        let answer = shared.asking.lock().as_ref().and_then(|a| a.answer);
+        if answer.is_some() || is_gone || !visit.is_allowed() || since.elapsed() > ANSWER_PATIENCE {
+            break answer.filter(|_| !is_gone);
+        }
+        visit.touch();
+    };
+    *shared.asking.lock() = None;
+    shared.host.changed();
+    match answer {
+        Some(true) => Ok(()),
+        Some(false) => Err(REFUSED.into()),
+        None => Err("Nobody answered on the computer".into()),
+    }
+}
+
+/// Make this phone a trusted one, and tell where it finds the page from now on.
+fn trust(stream: &Wire, request: &Request, visit: &Visit) -> Result<String, String> {
+    let shared = visit.shared;
+    const SWITCH: &str = "Switch on trusted phones on the computer first";
+    if !may_be_trusted(visit) {
+        return Err(SWITCH.into());
+    }
+    let name = super::trust::clean(&request.parameter("name").unwrap_or_default());
+    ask_about(&name, &check_in(request)?, true, stream, visit)?;
+    if !may_be_trusted(visit) {
+        return Err(SWITCH.into());
+    }
+    let secret = shared.trust.add(&name)?;
     shared.update_door(shared);
     let port = shared.door.lock().as_ref().map(|d| d.place.port());
     let Some(port) = port.filter(|_| shared.open_at.lock().contains(&visit.address)) else {
@@ -222,17 +462,13 @@ fn trust(request: &Request, visit: &Visit) -> Result<String, String> {
         return Err(why.unwrap_or_else(|| "The connection could not be opened".into()));
     };
     shared.host.changed();
-    // The phone tries which of them it understands.
-    let mut places = Vec::new();
-    places.extend(super::trust::local_name().map(|name| format!("http://{name}:{port}")));
-    places.push(format!("http://{}:{port}", visit.address));
-    let places: Vec<String> = places.iter().map(|p| json(p)).collect();
-    Ok(format!("{{\"path\":{},\"places\":[{}]}}", json(&format!("/{secret}/")), places.join(",")))
+    // It goes on with the name or address by which it has found this PC.
+    Ok(format!("{{\"path\":{},\"port\":{port}}}", json(&format!("/{secret}/"))))
 }
 
 fn may_be_trusted(visit: &Visit) -> bool {
     let trust = &visit.shared.trust;
-    !visit.is_trusted
+    visit.way != Way::Trusted
         && trust.has_networks()
         && trust.network(visit.address).is_some_and(|n| trust.allows(&n))
 }
@@ -306,7 +542,7 @@ fn open_pdf(path: &Path, shared: &Shared) -> Result<Arc<crate::desk::pdf::render
     Ok(pages)
 }
 
-fn send_zip(stream: &mut TcpStream, name: &str, zip: &super::zip::Zip, visit: &Visit) {
+fn send_zip(stream: &mut Wire, name: &str, zip: &super::zip::Zip, visit: &Visit) {
     let more = format!("Content-Disposition: attachment; filename*=UTF-8''{}\r\n", http::encode(name));
     let head = http::head("200 OK", "application/zip", zip.length(), &more);
     let mut out = std::io::BufWriter::with_capacity(256 * 1024, stream);
@@ -376,7 +612,7 @@ fn downloads(shared: &Shared) -> Result<String, String> {
 }
 
 /// `start` with an address in the body; `pause` or `resume` with a number.
-fn order_download(stream: &mut TcpStream, request: &mut Request, visit: &Visit) -> Result<(), String> {
+fn order_download(stream: &mut Wire, request: &mut Request, visit: &Visit) -> Result<(), String> {
     let number = request.parameter("id").and_then(|id| id.parse().ok());
     let order = match (request.parameter("do").as_deref(), number) {
         (Some("start"), _) => {
@@ -391,7 +627,7 @@ fn order_download(stream: &mut TcpStream, request: &mut Request, visit: &Visit) 
     visit.shared.host.download(order)
 }
 
-fn show_screen(stream: &mut TcpStream, request: Request, visit: &Visit) {
+fn show_screen(stream: &mut Wire, request: Request, visit: &Visit) {
     let shared = visit.shared;
     let Some(key) = request.key.filter(|_| shared.remote.load(Ordering::Relaxed)) else {
         return answer(stream, "403 Forbidden", "text/plain", b"");
@@ -443,13 +679,7 @@ pub(super) fn part_of(range: Option<(Option<u64>, Option<u64>)>, size: u64) -> O
 }
 
 /// `kind` is for what the page shows itself; everything else is saved.
-fn send_file(
-    stream: &mut TcpStream,
-    request: &Request,
-    path: Option<PathBuf>,
-    kind: Option<&str>,
-    visit: &Visit,
-) {
+fn send_file(stream: &mut Wire, request: &Request, path: Option<PathBuf>, kind: Option<&str>, visit: &Visit) {
     let opened = path.and_then(|p| {
         let file = File::open(&p).ok()?;
         let size = file.metadata().ok().filter(|m| m.is_file())?.len();
@@ -499,7 +729,7 @@ fn send_file(
 
 /// The body, written to `to` as it arrives.
 fn body(
-    stream: &mut TcpStream,
+    stream: &mut Wire,
     request: &mut Request,
     most: u64,
     to: &mut dyn Write,
@@ -530,11 +760,13 @@ fn body(
     Ok(())
 }
 
-fn receive_file(stream: &mut TcpStream, request: &mut Request, visit: &Visit) -> Result<(), String> {
+fn receive_file(stream: &mut Wire, request: &mut Request, visit: &Visit) -> Result<(), String> {
     let shared = visit.shared;
     let name = safe_name(&request.parameter("name").unwrap_or_default());
     let folder = if request.parameter("to").is_some() {
-        files::target(request, shared)?
+        let folder = files::target(request, shared)?;
+        files::guard_place(&folder.join(&name), shared)?;
+        folder
     } else {
         std::fs::create_dir_all(&shared.inbox).map_err(|e| format!("Not saved: {e}"))?;
         shared.inbox.clone()
@@ -564,7 +796,7 @@ fn receive_file(stream: &mut TcpStream, request: &mut Request, visit: &Visit) ->
     }
 }
 
-fn receive_text(stream: &mut TcpStream, request: &mut Request, visit: &Visit) -> Result<(), String> {
+fn receive_text(stream: &mut Wire, request: &mut Request, visit: &Visit) -> Result<(), String> {
     let shared = visit.shared;
     let mut data = Vec::new();
     body(stream, request, LONGEST_TEXT, &mut data, visit)?;
@@ -588,7 +820,7 @@ fn page_place(folder: &Path, page: usize) -> PathBuf {
     folder.join(format!("{page:04}.jpg"))
 }
 
-fn receive_scan(stream: &mut TcpStream, request: &mut Request, visit: &Visit) -> Result<(), String> {
+fn receive_scan(stream: &mut Wire, request: &mut Request, visit: &Visit) -> Result<(), String> {
     let shared = visit.shared;
     let folder = scan_place(request, shared)?;
     let page: usize = request.parameter("page").and_then(|p| p.parse().ok()).unwrap_or(MOST_SCANNED);

@@ -192,7 +192,13 @@ impl Launcher {
         win::set_icon(window);
 
         let data = win::data_dir();
-        let store = Store::open(&data.join("rustydash.db")).or_else(|e| {
+        let store = Store::open_or_begin(&data.join("rustydash.db")).map(|(store, is_new)| {
+            if is_new {
+                win::log("Windows does not open the encrypted history any more; a new one begins");
+            }
+            store
+        });
+        let store = store.or_else(|e| {
             win::log(&format!("database unavailable, using memory only: {e}"));
             Store::in_memory()
         });

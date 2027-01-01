@@ -158,9 +158,19 @@ and a page opens there, without an app:
   pause and continue it from the phone.
 
 The address in the code contains a random secret, works only while that page is
-open in RustyDash, and ends after 15 minutes without a phone. The connection is **not
-encrypted**, so avoid it on public networks. The code follows when this PC changes
-networks.
+open in RustyDash, and ends after 15 minutes without a phone. The code follows when
+this PC changes networks.
+
+**The code alone does not let anybody in.** A phone that is not trusted also needs the
+password that you set on the same page. Without a password, RustyDash asks on the PC
+and shows a number; press *Allow* if the phone shows the same one. After five wrong
+passwords or refusals, the code is closed.
+
+The connection is **encrypted** (TLS 1.2, done by Windows). The browser shows a warning
+first, because no company vouches for a PC at home: choose *Advanced*, then *Proceed*.
+Some browsers ask again after a while. Do this only for your own PC in a network that
+you trust: the warning is also what you would see if somebody in the network pretended
+to be your PC.
 
 As long as no phone is connected, RustyDash looks for the reason and shows it on
 the page together with what helps, until it is solved:
@@ -203,15 +213,27 @@ phone into a file manager for this PC:
 Deleting moves files to the Recycle Bin. Where there is none, such as on a USB or
 network drive, the phone cannot delete. Nothing is overwritten. Windows, installed
 programs, whole drives and your own main folders, such as Documents, cannot be
-changed, and programs are not started from the phone.
+changed.
 
-Whoever has the link, or a trusted phone, can do all of this. Use it on a network
-that you trust, and turn the switches off when you do not need them.
+Some things are closed to every phone, whatever you switch on:
+
+- **Places from which something starts by itself**: nothing can be put into
+  `AppData` with its *Startup* folder, `ProgramData`, the PowerShell folders in
+  Documents, or settings such as `.ssh` and `.gitconfig`.
+- **Passwords and keys**: the data of RustyDash, browser profiles, `.ssh` and
+  similar folders cannot be opened, copied or downloaded, and stay out of ZIP files.
+- **Starting programs**: only pictures, music, films, documents, text and archives
+  open on the PC. Office files with macros and anything unknown do not.
+
+Every phone that was let in, or is trusted, can do all of this. Turn the switches off
+when you do not need them.
 
 ### Trusted phones
 
 Switch on *Trusted phones in “your Wi-Fi”* on the same page, scan the code once,
-and tap *Trust this phone*. Then add the page to the home screen of the phone:
+and tap *Trust this phone*. RustyDash then asks on the PC and shows a number; press
+*Allow* if your phone shows the same one. Without that, nobody becomes trusted, even
+with the code. Then add the page to the home screen of the phone:
 its icon opens the page from then on, without a code, whenever this PC is on and
 RustyDash runs in the background.
 
@@ -219,8 +241,10 @@ RustyDash runs in the background.
 - Every phone has a secret of its own, 32 random characters in the address behind
   the icon. The list on the page shows when each was last used, and the cross
   next to it ends its access at once.
-- Whoever has that address gets in, and the connection is **not encrypted**, so
-  switch it on only at home or in another network you trust.
+- Whoever has that address gets in without a password, so trust only phones that
+  have a screen lock, and switch it on only at home or in another network you trust.
+- Phones that were trusted before the connection was encrypted have to be trusted
+  again.
 - The icon uses the name of this PC if the phone understands it, and its address
   otherwise. If the router then gives this PC another address, scan again.
 - A trusted phone sees the screen of this PC only while you allow that here.
@@ -244,9 +268,8 @@ phone's keyboard in any language, a panel of keys (`Ctrl`, `Alt`, `Win`,
 arrows, `F1` to `F12`, volume and playback), a way to copy the selection to the
 phone, and buttons that minimise, resize and close windows.
 
-- Whoever has the link controls this PC, and the connection is **not
-  encrypted**: use it on Wi-Fi you trust. Leaving the page in RustyDash, or
-  turning the switch off, ends it at once. One phone at a time.
+- The phone needs the password or your *Allow*, as above. Leaving the page in
+  RustyDash, or turning the switch off, ends it at once. One phone at a time.
 - Windows of programs that run as administrator can be seen but not controlled.
   The administrator prompt and the lock screen are not shown.
 - A minimised window has no picture until it is opened again. Protected films
@@ -421,15 +444,18 @@ that was not installed with the installer only offers the page with the new one.
 
 ## Privacy
 
-Clipboard history is stored **unencrypted** in
-`%LOCALAPPDATA%\RustyDash\rustydash.db`, readable by your Windows account. Text
+Clipboard history, snippets and searches are stored **encrypted** in
+`%LOCALAPPDATA%\RustyDash\rustydash.db`, and so are the addresses of unfinished
+downloads. The key is protected by your Windows account: other users, and whoever has
+a copy of the disk, cannot read them. Programs that run under your own account
+could. Notes, the list of files you opened and the indexes are not encrypted. Text
 that password managers mark as private is not recorded, but not every program
 marks its secrets. Turn the history off with `enabled = false` under
 `[clipboard]`.
 
 Searches that led to something are kept in the same place, the last 50. Passwords, download addresses,
 notes and QR texts typed for the tools are not among them. Names of trusted
-phones and a hash of their secrets are in `phones.toml` in the same folder. `> Clear search history`
+phones, and hashes of their secrets and of the password for other phones, are in `phones.toml` in the same folder. `> Clear search history`
 deletes them, and `search_history = false` stops recording.
 
 Indexes of folders that you saved hold names, sizes and dates, not contents. They are in

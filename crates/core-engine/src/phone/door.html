@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="{{lang}}" dir="{{dir}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>RustyDash</title>
+<style>
+:root{color-scheme:light dark;--bg:#f6f6fa;--card:#fff;--text:#1c1d24;--muted:#646779;--line:#dcdde6;--accent:#5566e8;--on:#fff;--soft:#e9ebfd;--bad:#c42626}
+@media(prefers-color-scheme:dark){:root{--bg:#14151a;--card:#1d1f27;--text:#edeef3;--muted:#999caa;--line:#30323d;--accent:#7c8cff;--on:#14151a;--soft:#262a45;--bad:#ff7070}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+html{-webkit-text-size-adjust:100%}
+body{margin:0 auto;max-width:520px;background:var(--bg);color:var(--text);font:17px/1.55 system-ui,"Segoe UI",Tahoma,sans-serif;padding:28px 18px calc(28px + env(safe-area-inset-bottom))}
+h1{font-size:18px;color:var(--muted);margin:0 0 20px}
+h2{font-size:22px;line-height:1.35;margin:0 0 10px}
+p{margin:0 0 14px}
+ol{margin:0 0 20px;padding-inline-start:26px}li{margin:0 0 8px}
+bdi{font-weight:600}
+button{display:block;width:100%;min-height:50px;font:inherit;font-weight:600;color:var(--on);background:var(--accent);border:0;border-radius:14px;padding:13px;cursor:pointer;touch-action:manipulation}
+button:disabled{opacity:.45}
+button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+input{width:100%;font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:13px;margin:0 0 12px}
+#number{font-size:56px;font-weight:700;letter-spacing:.12em;text-align:center;background:var(--soft);color:var(--accent);border-radius:18px;padding:14px;margin:0 0 16px;direction:ltr}
+#why{color:var(--bad)}
+.note{color:var(--muted);font-size:15px;margin-top:16px}
+</style>
+</head>
+<body>
+<h1>RustyDash</h1>
+<main aria-live="polite">
+<h2 id="head"></h2>
+<p id="text"></p>
+<ol id="steps" hidden></ol>
+<div id="number" hidden></div>
+<form id="form" hidden><input id="password" type="password" maxlength="100" autocomplete="off" autocapitalize="off" spellcheck="false"></form>
+<p id="why" role="alert" hidden></p>
+<button id="go" hidden></button>
+<p id="note" class="note" hidden></p>
+</main>
+<script>
+"use strict";
+const T={en:{
+wait:"Connecting…",
+old:"Scan the code again",oldText:"This address is no longer valid. Type “phone” in RustyDash on the computer, and scan the code that is shown there.",
+warn:"Your browser will show a warning",warnText:"The connection to your computer is encrypted. The warning is there because no company on the internet vouches for a computer at home.",
+steps:{chrome:["Press “Continue”.","Press “Advanced”.","Press “Proceed to …” below it."],safari:["Press “Continue”.","Press “Show Details”.","Press “visit this website”, and confirm."],firefox:["Press “Continue”.","Press “Advanced”.","Press “Accept the Risk and Continue”."]},
+next:"Continue",own:"The browser may ask again after a while. Do this only for your own computer, in a network that you trust.",
+password:"Enter the password",passwordText:"It was chosen in RustyDash on the computer, for phones that are not trusted.",label:"Password",enter:"Connect",
+ask:"Press “Allow” on the computer",askText:"RustyDash asks there whether this phone may connect. The number has to be the same.",again:"Ask again",
+lost:"The computer cannot be reached. Is the page with the code still open there?",
+said:{}},
+ar:{
+wait:"جارٍ الاتصال…",
+old:"صوّر الرمز من جديد",oldText:"لم يعد هذا العنوان صالحًا. اكتب phone في RustyDash على الكمبيوتر، ثم صوّر الرمز الظاهر هناك.",
+warn:"سيعرض المتصفح تحذيرًا",warnText:"الاتصال بجهازك مشفّر. يظهر التحذير لأنه لا توجد شركة على الإنترنت تضمن جهازًا منزليًا.",
+steps:{chrome:["اضغط «متابعة».","اضغط «الإعدادات المتقدّمة» (Advanced).","اضغط «متابعة إلى … (غير آمن)» (Proceed) أسفلها."],safari:["اضغط «متابعة».","اضغط «إظهار التفاصيل» (Show Details).","اضغط «زيارة موقع الويب هذا»، ثم أكّد."],firefox:["اضغط «متابعة».","اضغط «متقدم» (Advanced).","اضغط «قبول المخاطرة والمتابعة»."]},
+next:"متابعة",own:"قد يسأل المتصفح مرة أخرى بعد مدة. افعل هذا مع جهازك أنت فقط، وعلى شبكة تثق بها.",
+password:"اكتب كلمة المرور",passwordText:"اختيرت في RustyDash على الكمبيوتر للهواتف غير الموثوقة.",label:"كلمة المرور",enter:"اتصال",
+ask:"اضغط «سماح» على الكمبيوتر",askText:"يسأل RustyDash هناك إن كان يُسمح لهذا الهاتف بالاتصال. يجب أن يكون الرقم نفسه.",again:"اسأل مرة أخرى",
+lost:"تعذر الوصول إلى الكمبيوتر. هل ما زالت صفحة الرمز مفتوحة عليه؟",
+said:{"Wrong password":"كلمة المرور غير صحيحة","Too many tries. Make a new code on the computer":"محاولات كثيرة. أنشئ رمزًا جديدًا على الكمبيوتر","This code is no longer valid":"لم يعد هذا الرمز صالحًا","Not allowed on the computer":"رُفض الاتصال من الكمبيوتر","Nobody answered on the computer":"لم يرد أحد على الكمبيوتر","Another phone is waiting for an answer":"هاتف آخر ينتظر الرد","End the screen control first":"أنهِ التحكم بالشاشة أولًا","Load this page again":"أعد تحميل الصفحة","Closed on the computer":"أُغلق الاتصال من الكمبيوتر","Too large":"كلمة المرور طويلة جدًا"}}}[document.documentElement.lang];
+const $=id=>document.getElementById(id),agent=navigator.userAgent;
+const isApple=/iPhone|iPad|iPod/.test(agent)||(/Macintosh/.test(agent)&&navigator.maxTouchPoints>1);
+// What follows the # is not sent anywhere by the browser.
+const invite=location.hash.slice(1),name="{{name}}",port=location.port?":"+location.port:"";
+function show({head="",text="",why="",go="",note="",steps=[],number="",form=false}){
+  $("head").textContent=head;
+  for(const[id,value]of Object.entries({text,why,go,note,number})){$(id).textContent=value;$(id).hidden=!value}
+  $("steps").replaceChildren(...steps.map(s=>{const li=document.createElement("li");li.textContent=s;return li}));
+  $("steps").hidden=!steps.length;$("form").hidden=!form;$("go").disabled=false;
+}
+async function reaches(place,patience){
+  const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),patience);
+  try{await fetch(place+"/hello",{mode:"no-cors",cache:"no-store",signal:stop.signal});return true}catch{return false}finally{clearTimeout(timer)}
+}
+// The name of the computer stays when its address does not, and with it the
+// answer to the warning. Not every phone knows it by name.
+async function toSafety(){
+  show({head:T.wait});
+  let host=location.hostname;
+  if(name&&name!==host&&await reaches("http://"+name+port,2500))host=name;
+  const safe="https://"+host+port,go=()=>location.href=safe+"/#"+invite;
+  if(await reaches(safe,4000))return location.replace(safe+"/#"+invite);
+  const kind=isApple&&!/CriOS|FxiOS/.test(agent)?"safari":/Firefox/.test(agent)?"firefox":"chrome";
+  show({head:T.warn,text:T.warnText,steps:T.steps[kind],go:T.next,note:T.own});$("go").onclick=go;
+}
+async function tell(path,options){
+  const r=await fetch("/"+invite+"/"+path,{cache:"no-store",...options});
+  if(r.status===404)throw null;
+  const text=await r.text();if(!r.ok)throw new Error(T.said[text]||text);
+  return JSON.parse(text);
+}
+const why=x=>x instanceof TypeError?T.lost:x.message;
+const old=()=>show({head:T.old,text:T.oldText});
+async function ask(){
+  // The computer shows the same number, and somebody there has to agree.
+  const check=String(100+crypto.getRandomValues(new Uint16Array(1))[0]%900);
+  const phone=isApple?(/iPad|Macintosh/.test(agent)?"iPad":"iPhone"):/Android/.test(agent)?"Android":"";
+  show({head:T.ask,text:T.askText,number:check});
+  try{location.replace((await tell("enter?check="+check+"&name="+encodeURIComponent(phone),{method:"POST"})).path)}
+  catch(x){if(!x)return old();show({head:T.ask,why:why(x),go:T.again});$("go").onclick=ask}
+}
+function password(){
+  const form={head:T.password,text:T.passwordText,go:T.enter,form:true},field=$("password");
+  show(form);field.placeholder=T.label;field.setAttribute("aria-label",T.label);field.focus();
+  const send=async()=>{
+    if(!field.value||$("go").disabled)return field.focus();
+    $("go").disabled=true;
+    try{location.replace((await tell("enter",{method:"POST",body:field.value})).path)}
+    catch(x){if(!x)return old();show({...form,why:why(x)});field.value="";field.focus()}
+  };
+  $("go").onclick=send;$("form").onsubmit=e=>{e.preventDefault();send()};
+}
+async function begin(){
+  if(!/^[a-z2-9]{16}$/.test(invite))return old();
+  if(location.protocol==="http:")return toSafety();
+  show({head:T.wait});
+  try{(await tell("door")).need==="password"?password():ask()}
+  catch(x){if(!x)return old();show({head:T.wait,why:why(x),go:T.again});$("go").onclick=begin}
+}
+// Another code in the same tab.
+addEventListener("hashchange",()=>location.reload());
+begin();
+</script>
+</body>
+</html>

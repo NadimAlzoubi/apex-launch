@@ -1,7 +1,8 @@
 //! Phones that may come back without a new code, and the networks where they may.
 //!
 //! Each phone has a secret of its own in the address behind its icon. Only a hash
-//! of it is kept here, so the file cannot be used to get in.
+//! of it is kept here, so the file cannot be used to get in. The same goes for the
+//! password that all other phones are asked for.
 
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
@@ -11,12 +12,17 @@ use serde::{Deserialize, Serialize};
 
 use super::network::Network;
 use crate::os::Moment;
-use crate::{hash, os};
+use crate::{hash, os, seal};
 
 /// Always the same one, because it is part of the address behind the icon.
 const PORT: u16 = 47_815;
 const MOST_PHONES: usize = 20;
 const LONGEST_NAME: usize = 40;
+const SHORTEST_PASSWORD: usize = 6;
+pub(super) const LONGEST_PASSWORD: usize = 200;
+/// Phones from before this connected without encryption, so others may have
+/// seen their secrets. They have to be trusted again.
+const VERSION: u8 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Device {
@@ -31,14 +37,16 @@ pub struct Device {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 struct Known {
+    version: u8,
     port: u16,
+    password: Option<String>,
     networks: Vec<Network>,
     phones: Vec<Device>,
 }
 
 impl Default for Known {
     fn default() -> Self {
-        Self { port: PORT, networks: Vec::new(), phones: Vec::new() }
+        Self { version: 0, port: PORT, password: None, networks: Vec::new(), phones: Vec::new() }
     }
 }
 
@@ -55,6 +63,15 @@ fn secret() -> Result<String, String> {
     Ok(super::secret()? + &super::secret()?)
 }
 
+/// A name that is short and looks like one: nothing that turns the letters
+/// around it, or hides.
+pub(super) fn clean(name: &str) -> String {
+    let is_hidden = |c: char| matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    let name: String =
+        name.chars().filter(|c| !c.is_control() && !is_hidden(*c)).take(LONGEST_NAME).collect();
+    if name.trim().is_empty() { "Phone".into() } else { name.trim().into() }
+}
+
 impl Trust {
     /// `file` keeps what is known; it need not exist yet.
     pub fn new(file: PathBuf) -> Self {
@@ -69,7 +86,11 @@ impl Trust {
     ) -> Self {
         // An unreadable file trusts nobody.
         let known = std::fs::read_to_string(&file).ok().and_then(|text| toml::from_str(&text).ok());
-        let known = known.unwrap_or(Known { port, ..Known::default() });
+        let mut known = known.unwrap_or(Known { port, ..Known::default() });
+        if known.version < VERSION {
+            known.phones.clear();
+            known.version = VERSION;
+        }
         Self { file, known: Mutex::new(known), look: Box::new(look) }
     }
 
@@ -138,12 +159,41 @@ impl Trust {
         self.known.lock().port
     }
 
+    pub fn has_password(&self) -> bool {
+        self.known.lock().password.is_some()
+    }
+
+    /// What phones that are not trusted are asked for; `None` for nothing.
+    pub(super) fn set_password(&self, password: Option<&str>) -> Result<(), String> {
+        let password = match password {
+            Some(password) if password.chars().count() < SHORTEST_PASSWORD => {
+                return Err("The password needs at least 6 characters".into());
+            }
+            Some(password) if password.len() > LONGEST_PASSWORD => return Err("Too large".into()),
+            Some(password) => Some(seal::of_password(password)?),
+            None => None,
+        };
+        self.change(|known| known.password = password)
+    }
+
+    pub(super) fn is_password(&self, password: &str) -> bool {
+        let known = self.known.lock().password.clone();
+        known.is_some_and(|known| seal::is_password(password, &known))
+    }
+
+    /// Beside the list of phones.
+    pub(super) fn identity(&self) -> Result<super::tls::Identity, String> {
+        #[cfg(test)]
+        return Ok(super::tls::Identity::for_tests());
+        #[cfg(not(test))]
+        super::tls::Identity::load(&self.file.with_file_name("phone.key"))
+    }
+
     /// The secret for a new phone.
     pub(super) fn add(&self, name: &str) -> Result<String, String> {
         let secret = secret()?;
         let key = hash::hex_of(secret.as_bytes()).ok_or("Windows cannot compute SHA-256")?;
-        let name: String = name.chars().filter(|c| !c.is_control()).take(LONGEST_NAME).collect();
-        let name = if name.trim().is_empty() { "Phone" } else { name.trim() };
+        let name = clean(name);
         let today = Moment::now().date();
         self.change(|known| {
             if known.phones.len() >= MOST_PHONES {

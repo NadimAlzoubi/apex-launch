@@ -13,10 +13,12 @@ use serde::{Deserialize, Serialize};
 
 use super::probe::Identity;
 use crate::desk::free_name;
-use crate::{hash, os};
+use crate::{hash, os, seal};
 
-/// With the first name of the program, so that older records stay readable.
-const MAGIC: &[u8] = b"apex-download-1\n";
+/// What follows is encrypted: an address can contain a password or a key.
+const MAGIC: &[u8] = b"rustydash-download-2\n";
+/// Before that, and with the first name of the program.
+const OLD_MAGIC: &[u8] = b"apex-download-1\n";
 const EXTENSION: &str = "download";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,7 +68,9 @@ impl Place {
     }
 
     pub fn save(&self, record: &Record) -> Result<()> {
-        let bytes = postcard::to_extend(record, MAGIC.to_vec()).map_err(Error::other)?;
+        let bytes = postcard::to_stdvec(record).map_err(Error::other)?;
+        let sealed = seal::protect(&bytes).ok_or_else(|| Error::other("Windows cannot encrypt"))?;
+        let bytes = [MAGIC, &sealed].concat();
         if let Some(folder) = self.0.parent() {
             std::fs::create_dir_all(folder)?;
         }
@@ -90,7 +94,11 @@ impl Place {
 
     pub fn load(&self) -> Option<Record> {
         let bytes = std::fs::read(&self.0).ok()?;
-        let record: Record = postcard::from_bytes(bytes.strip_prefix(MAGIC)?).ok()?;
+        let bytes = match bytes.strip_prefix(MAGIC) {
+            Some(sealed) => seal::unprotect(sealed)?,
+            None => bytes.strip_prefix(OLD_MAGIC)?.to_vec(),
+        };
+        let record: Record = postcard::from_bytes(&bytes).ok()?;
         record.is_sound().then_some(record)
     }
 
@@ -200,6 +208,11 @@ mod tests {
         place.save(&record).unwrap();
         assert_eq!(records(dir.path()), [(place.clone(), record.clone())]);
         assert_eq!((record.done(), record.has_part()), (95, false));
+        let bytes = std::fs::read(&place.0).unwrap();
+        assert!(!bytes.windows(9).any(|w| w == b"a.example"), "the address is not readable");
+        // As older versions wrote it.
+        std::fs::write(&place.0, postcard::to_extend(&record, OLD_MAGIC.to_vec()).unwrap()).unwrap();
+        assert_eq!(place.load().as_ref(), Some(&record));
 
         record.missing = vec![(50, 200)];
         place.save(&record).unwrap();

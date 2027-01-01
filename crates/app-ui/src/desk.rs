@@ -572,7 +572,7 @@ impl Launcher {
         }
         #[cfg(feature = "tool-phone")]
         if self.page() == Page::Phone {
-            return Some("Works on the same Wi-Fi; the connection is not encrypted".into());
+            return Some("Works on the same Wi-Fi; the connection is encrypted".into());
         }
         let desk = self.desk.as_ref().filter(|_| self.page() == Page::Desk)?;
         if desk.form.fields.get(desk.selected).is_some_and(|f| f.key == "pattern") {

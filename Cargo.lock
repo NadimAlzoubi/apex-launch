@@ -102,7 +102,7 @@ dependencies = [
 
 [[package]]
 name = "app-ui"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "core-engine",
  "cosmic-text",
@@ -349,7 +349,7 @@ checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
 name = "core-engine"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "crossbeam-channel",
  "globset",
@@ -366,6 +366,7 @@ dependencies = [
  "rayon",
  "regex-automata",
  "rusqlite",
+ "schannel",
  "serde",
  "tempfile",
  "toml",
@@ -2402,6 +2403,12 @@ checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
 ]
+
+[[package]]
+name = "schannel"
+version = "0.1.31"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
 
 [[package]]
 name = "scopeguard"

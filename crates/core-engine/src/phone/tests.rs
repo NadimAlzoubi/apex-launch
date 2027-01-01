@@ -3,6 +3,7 @@ use std::net::{Ipv4Addr, TcpStream};
 use std::path::Path;
 
 use super::serve::part_of;
+use super::tls::{Tcp, Wire};
 use super::*;
 use crate::desk::safe_name;
 
@@ -87,8 +88,36 @@ fn start(folder: &Path) -> Phone {
     start_with(folder, quiet())
 }
 
+/// As a browser after its warning.
+fn connect_to(place: SocketAddr) -> Option<Wire> {
+    use schannel::schannel_cred::{Direction, SchannelCred};
+    let stream = TcpStream::connect_timeout(&place, Duration::from_secs(5)).ok()?;
+    let mut builder = schannel::tls_stream::Builder::new();
+    builder.domain("rustydash.local").verify_callback(|_| Ok(()));
+    let side = SchannelCred::builder().acquire(Direction::Outbound).ok()?;
+    builder.connect(side, Tcp { stream, until: None }).ok()
+}
+
+fn connect(phone: &Phone) -> Wire {
+    connect_to(phone.code().unwrap().place).unwrap()
+}
+
+/// The secret of a phone that was let in.
+fn pass(phone: &Phone) -> String {
+    const PASS: &str = "letinbefore22222";
+    let mut session = phone.shared.session.lock();
+    let passes = &mut session.as_mut().unwrap().passes;
+    if passes.is_empty() {
+        passes.push(PASS.into());
+    }
+    passes[0].clone()
+}
+
 fn ask_at(place: SocketAddr, request: &str, body: &[u8]) -> Option<(String, Vec<u8>)> {
-    let mut stream = TcpStream::connect_timeout(&place, Duration::from_secs(5)).ok()?;
+    talk(connect_to(place)?, request, body)
+}
+
+fn talk(mut stream: impl Read + Write, request: &str, body: &[u8]) -> Option<(String, Vec<u8>)> {
     stream.write_all(request.as_bytes()).ok()?;
     stream.write_all(body).ok()?;
     let mut answer = Vec::new();
@@ -97,10 +126,10 @@ fn ask_at(place: SocketAddr, request: &str, body: &[u8]) -> Option<(String, Vec<
     Some((String::from_utf8(answer[..end].to_vec()).unwrap(), answer[end + 4..].to_vec()))
 }
 
-/// Through the code.
+/// As a phone that came in with the code.
 fn ask(phone: &Phone, request: &str, body: &[u8]) -> (String, Vec<u8>) {
     let code = phone.code().unwrap();
-    ask_at(code.place, &request.replace("{t}", &code.secret), body).unwrap()
+    ask_at(code.place, &request.replace("{t}", &pass(phone)), body).unwrap()
 }
 
 fn get(phone: &Phone, target: &str) -> (String, String) {
@@ -116,30 +145,147 @@ fn post(phone: &Phone, target: &str, body: &[u8]) -> String {
 fn nothing_without_the_secret() {
     let dir = tempfile::tempdir().unwrap();
     let phone = start(dir.path());
+    let code = phone.code().unwrap();
+    let pass = pass(&phone);
     for path in [
-        "/",
-        "/state",
         "/wrong/state",
-        "/aaaaaaaaaaaaaaaa/",
-        "/{t}",
         "/{t}/other",
         "/{t}/file/0",
         "/{t}/file/../x",
+        "/{i}/state",
+        "/{i}/file/0",
+        "/{i}/places",
+        "/{i}/live",
+        "/aaaaaaaaaaaaaaaa/door",
+        "/{t}/door",
     ] {
-        let (head, body) = ask(&phone, &format!("GET {path} HTTP/1.1\r\n\r\n"), b"");
+        let target = path.replace("{i}", &code.secret);
+        let (head, body) = ask(&phone, &format!("GET {target} HTTP/1.1\r\n\r\n"), b"");
         assert!(head.starts_with("HTTP/1.1 404") && body.is_empty(), "{path}: {head}");
     }
+    // The page in front tells nothing, whoever asks and however.
+    let plain = |path: &str| {
+        let stream = TcpStream::connect(code.place).unwrap();
+        talk(stream, &format!("GET {path} HTTP/1.1\r\n\r\n"), b"").unwrap()
+    };
+    let (head, door) = plain("/");
+    assert!(head.starts_with("HTTP/1.1 200") && head.contains("Content-Security-Policy"));
+    let text = String::from_utf8(door.clone()).unwrap();
+    assert!(text.contains("lang=\"en\"") && !text.contains("{{"));
+    assert!(!text.contains(&code.secret) && !text.contains(&pass));
+    let inner = [format!("/{pass}/"), format!("/{pass}/screen"), format!("/{}/", code.secret)];
+    for path in &inner {
+        assert_eq!(plain(path).1, door, "{path}");
+    }
+    for path in ["/", "/state", "/aaaaaaaaaaaaaaaa/", "/{t}", "/{t}/../screen/"] {
+        let (_, body) = ask(&phone, &format!("GET {path} HTTP/1.1\r\n\r\n"), b"");
+        assert!(body == door || body.is_empty(), "{path}");
+    }
+    assert_eq!(ask(&phone, &format!("GET {} HTTP/1.1\r\n\r\n", inner[2]), b"").1, door);
+    assert!(plain("/hello").1.is_empty() && plain(&format!("/{pass}/hello")).1 == door);
+    for path in [format!("/{pass}/text"), format!("/{}/enter?check=123", code.secret)] {
+        let stream = TcpStream::connect(code.place).unwrap();
+        let request = format!("POST {path} HTTP/1.1\r\nContent-Length: 1\r\n\r\n");
+        assert!(talk(stream, &request, b"x").unwrap().0.contains("404"), "{path}");
+    }
+    assert!(phone.received().is_empty() && phone.asking().is_none());
+
     let (head, page) = ask(&phone, "GET /{t}/ HTTP/1.1\r\n\r\n", b"");
     assert!(head.starts_with("HTTP/1.1 200") && head.contains("Content-Security-Policy"));
-    assert!(String::from_utf8(page).unwrap().contains("lang=\"en\""));
-    let code = phone.code().unwrap();
-    assert!(phone.is_connected() && code.url.contains(&code.secret));
+    let page = String::from_utf8(page).unwrap();
+    assert!(page.contains("lang=\"en\"") && page.as_bytes() != door);
+    // Behind the #, where browsers keep it to themselves.
+    assert!(phone.is_connected() && code.url.ends_with(&format!("/#{}", code.secret)));
     phone.close();
     assert!(
         phone.code().is_none()
-            && ask_at(code.place, &format!("GET /{}/ HTTP/1.1\r\n\r\n", code.secret), b"")
+            && ask_at(code.place, &format!("GET /{pass}/state HTTP/1.1\r\n\r\n"), b"")
                 .is_none_or(|a| a.0.contains("404"))
     );
+}
+
+/// A phone that has seen the code asks to come in.
+fn knock(phone: &Phone, password: &str) -> (String, String) {
+    let code = phone.code().unwrap();
+    let length = password.len();
+    let request = format!(
+        "POST /{}/enter?name=iPhone&check=123 HTTP/1.1\r\nContent-Length: {length}\r\n\r\n",
+        code.secret
+    );
+    let (head, body) = ask_at(code.place, &request, password.as_bytes()).unwrap();
+    (head, String::from_utf8(body).unwrap())
+}
+
+fn need(phone: &Phone) -> String {
+    let code = phone.code().unwrap();
+    let (_, body) = ask_at(code.place, &format!("GET /{}/door HTTP/1.1\r\n\r\n", code.secret), b"").unwrap();
+    String::from_utf8(body).unwrap()
+}
+
+/// Whether the path in this answer leads to the state.
+fn is_in(phone: &Phone, answer: &str) -> bool {
+    let secret = answer.split('"').nth(3).unwrap().split('/').nth(1).unwrap();
+    let request = format!("GET /{secret}/state HTTP/1.1\r\n\r\n");
+    ask_at(phone.code().unwrap().place, &request, b"").unwrap().0.contains("200")
+}
+
+#[test]
+fn the_code_alone_needs_the_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let phone = start(dir.path());
+    assert!(need(&phone).contains("\"yes\"") && phone.set_password(Some("short")).is_err());
+    let before = pass(&phone);
+    let first = phone.code().unwrap().secret;
+    phone.set_password(Some("سر طويل 1")).unwrap();
+    let code = phone.code().unwrap();
+    assert!(code.secret != first && need(&phone).contains("\"password\""));
+    // Whoever was in has to come in again.
+    let old = format!("GET /{before}/state HTTP/1.1\r\n\r\n");
+    assert!(ask_at(code.place, &old, b"").unwrap().0.contains("404"));
+    let file = std::fs::read_to_string(dir.path().join("phones.toml")).unwrap();
+    assert!(!file.contains("سر") && trust_in(dir.path()).is_password("سر طويل 1"));
+
+    assert!(knock(&phone, "سر طويل 2").0.contains("400") && knock(&phone, "").1 == "Wrong password");
+    assert!(knock(&phone, &"x".repeat(1000)).1.contains("Too large") && phone.asking().is_none());
+    let (head, answer) = knock(&phone, "سر طويل 1");
+    assert!(head.contains("200") && is_in(&phone, &answer), "{answer}");
+    phone.set_remote(true);
+    assert!(knock(&phone, "سر طويل 1").1.contains("/screen\""));
+
+    // Guessing ends the code, and with it everything that came in by it.
+    for _ in 0..2 {
+        assert_eq!(knock(&phone, "guess!").1, "Wrong password");
+    }
+    assert!(knock(&phone, "guess!").1.contains("Too many") && phone.code().is_none());
+    assert!(phone.closed().unwrap().contains("wrong passwords"));
+    phone.open(Ipv4Addr::LOCALHOST).unwrap();
+    assert!(phone.closed().is_none() && knock(&phone, "سر طويل 1").0.contains("200"));
+    phone.set_password(None).unwrap();
+    assert!(need(&phone).contains("\"yes\""));
+}
+
+#[test]
+fn without_a_password_somebody_at_the_pc_decides() {
+    let dir = tempfile::tempdir().unwrap();
+    let phone = start(dir.path());
+    let answer_with = |yes: bool| {
+        std::thread::scope(|scope| {
+            let phone_side = scope.spawn(|| knock(&phone, ""));
+            wait_until(|| phone.asking().is_some());
+            let asking = phone.asking().unwrap();
+            assert!(asking.name == "iPhone" && asking.check == "123" && !asking.is_lasting);
+            assert!(!yes || !phone.is_connected());
+            std::thread::sleep(TOO_SOON + Duration::from_millis(50));
+            phone.answer(yes);
+            phone_side.join().unwrap()
+        })
+    };
+    let (head, answer) = answer_with(true);
+    assert!(head.contains("200") && is_in(&phone, &answer));
+    for _ in 1..5 {
+        assert_eq!(answer_with(false).1, "Not allowed on the computer");
+    }
+    assert!(answer_with(false).1.contains("Too many") && phone.code().is_none());
 }
 
 #[test]
@@ -184,11 +330,10 @@ fn files_go_both_ways() {
 fn an_interrupted_file_leaves_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let phone = start(dir.path());
-    let code = phone.code().unwrap();
-    let mut stream = TcpStream::connect(code.place).unwrap();
-    let head = format!("POST /{}/file?name=x.bin HTTP/1.1\r\nContent-Length: 100\r\n\r\nabc", code.secret);
+    let mut stream = connect(&phone);
+    let head = format!("POST /{}/file?name=x.bin HTTP/1.1\r\nContent-Length: 100\r\n\r\nabc", pass(&phone));
     stream.write_all(head.as_bytes()).unwrap();
-    stream.shutdown(std::net::Shutdown::Write).unwrap();
+    stream.get_ref().stream.shutdown(std::net::Shutdown::Write).unwrap();
     let mut answer = String::new();
     stream.read_to_string(&mut answer).unwrap();
     assert!(answer.starts_with("HTTP/1.1 400"));
@@ -220,13 +365,12 @@ fn the_screen_is_shown_only_when_allowed() {
     let ask_live = "GET /{t}/live HTTP/1.1\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
     assert!(ask(&phone, ask_live, b"").0.contains("403") && !phone.is_watched());
     phone.set_remote(true);
-    assert!(phone.is_remote() && phone.code().unwrap().url.ends_with("/screen"));
+    assert!(phone.is_remote());
     assert!(ask(&phone, "GET /{t}/screen HTTP/1.1\r\n\r\n", b"").0.contains("200"));
     let connect = || {
-        let code = phone.code().unwrap();
-        let mut stream = TcpStream::connect(code.place).unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        stream.write_all(ask_live.replace("{t}", &code.secret).as_bytes()).unwrap();
+        let mut stream = connect(&phone);
+        stream.get_ref().stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        stream.write_all(ask_live.replace("{t}", &pass(&phone)).as_bytes()).unwrap();
         let mut answer = [0; 160];
         stream.read_exact(&mut answer).unwrap();
         assert!(String::from_utf8_lossy(&answer).contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
@@ -539,23 +683,193 @@ fn downloads_are_started_from_the_phone() {
     assert_eq!(*orders.lock(), expected);
 }
 
+/// A phone asks to be trusted, and somebody at the PC answers.
+fn ask_and_answer(phone: &Phone, yes: bool) -> (String, Vec<u8>) {
+    std::thread::scope(|scope| {
+        let wish = "POST /{t}/trust?name=iPhone&check=123 HTTP/1.1\r\n\r\n";
+        let phone_side = scope.spawn(move || ask(phone, wish, b""));
+        wait_until(|| phone.asking().is_some());
+        let asking = phone.asking().unwrap();
+        assert_eq!((&*asking.name, &*asking.check, asking.is_lasting), ("iPhone", "123", true));
+        // Too soon for somebody who reads it.
+        phone.answer(true);
+        assert!(phone.asking().is_some() && !phone_side.is_finished());
+        std::thread::sleep(TOO_SOON + Duration::from_millis(50));
+        phone.answer(yes);
+        phone_side.join().unwrap()
+    })
+}
+
+fn wait_until(is_so: impl Fn() -> bool) {
+    let begun = Instant::now();
+    while !is_so() {
+        assert!(begun.elapsed() < Duration::from_secs(20), "waited in vain");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn nobody_is_trusted_without_an_answer_at_the_pc() {
+    let dir = tempfile::tempdir().unwrap();
+    let phone = start(dir.path());
+    phone.set_allowed(&home(), true).unwrap();
+    for wish in ["trust?name=x", "trust?name=x&check=12", "trust?name=x&check=%D9%A1%D9"] {
+        assert!(post(&phone, wish, b"").contains("400") && phone.asking().is_none(), "{wish}");
+    }
+    let (head, why) = ask_and_answer(&phone, false);
+    assert!(head.contains("400") && why == b"Not allowed on the computer");
+    // Whoever controls this PC from the phone cannot press the button.
+    phone.shared.is_watched.store(true, Ordering::Relaxed);
+    assert!(post(&phone, "trust?name=x&check=123", b"").contains("400") && phone.asking().is_none());
+    phone.shared.is_watched.store(false, Ordering::Relaxed);
+
+    let wish = format!("POST /{}/trust?name=x&check=123 HTTP/1.1\r\n\r\n", pass(&phone));
+    let send = || {
+        let mut stream = connect(&phone);
+        stream.write_all(wish.as_bytes()).unwrap();
+        wait_until(|| phone.asking().is_some());
+        stream
+    };
+    let stream = send();
+    assert!(post(&phone, "trust?name=y&check=456", b"").contains("400"), "one after the other");
+    // The phone goes away, and then the page on the PC.
+    drop(stream);
+    wait_until(|| phone.asking().is_none());
+    let mut stream = send();
+    phone.shared.is_watched.store(true, Ordering::Relaxed);
+    std::thread::sleep(TOO_SOON + Duration::from_millis(50));
+    phone.answer(true);
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    assert!(answer.contains("Not allowed"), "{answer}");
+    phone.shared.is_watched.store(false, Ordering::Relaxed);
+    let _stream = send();
+    phone.close();
+    wait_until(|| phone.asking().is_none());
+    assert!(phone.trust().phones().is_empty());
+}
+
+#[test]
+fn strangers_do_not_keep_phones_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let phone = start(dir.path());
+    let code = phone.code().unwrap();
+    // They connect and say nothing. This phone has the same address.
+    let silent: Vec<_> = (0..40).map(|_| TcpStream::connect(code.place).unwrap()).collect();
+    wait_until(|| phone.shared.connections.load(Ordering::Relaxed) == 12);
+    wait_until(|| phone.shared.connections.load(Ordering::Relaxed) == 0);
+    assert!(get(&phone, "state").0.contains("200"));
+    drop(silent);
+    // With the secret, more of them may stay.
+    let big = dir.path().join("big.bin");
+    std::fs::File::create(&big).unwrap().set_len(200 << 20).unwrap();
+    phone.offer(vec![big]);
+    let loads: Vec<_> = (0..20)
+        .map(|_| {
+            let mut stream = connect(&phone);
+            stream.write_all(format!("GET /{}/file/0 HTTP/1.1\r\n\r\n", pass(&phone)).as_bytes()).unwrap();
+            stream.read_exact(&mut [0; 100]).unwrap();
+            stream
+        })
+        .collect();
+    assert!(get(&phone, "state").0.contains("200"));
+    drop(loads);
+    wait_until(|| phone.shared.connections.load(Ordering::Relaxed) == 0);
+    assert!(phone.shared.strangers.lock().is_empty());
+}
+
+/// What runs by itself cannot be put anywhere, and keys stay here.
+#[test]
+fn some_places_are_closed_to_the_phone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (phone, _, root) = open_to_all(dir.path());
+    let folder = |variable: &str| PathBuf::from(std::env::var_os(variable).unwrap());
+    let (roaming, home) = (folder("APPDATA"), folder("USERPROFILE"));
+    let menu = r"Microsoft\Windows\Start Menu\Programs";
+    let list = get(&phone, &path_in("folder?path=", &root)).1;
+    let (bat, film) = (id_of(&list, "run.bat"), id_of(&list, "film.mp4"));
+    let autostart = roaming.join(menu).join("Startup");
+    for closed in [&autostart, &roaming, &folder("ProgramData").join(menu), &folder("LOCALAPPDATA")] {
+        assert!(closed.is_dir(), "{}", closed.display());
+        for target in [
+            path_in("make?name=rustydash-test&to=", closed),
+            path_in("file?name=rustydash-test.bat&to=", closed),
+            path_in(&format!("copy?ids={bat}&to="), closed),
+            path_in(&format!("move?ids={bat}&to="), closed),
+        ] {
+            assert!(post(&phone, &target, b"x").contains("400"), "{target}");
+        }
+        assert!(get(&phone, &path_in("folder?path=", closed)).1.contains("\"change\":false"));
+    }
+    // Settings in the folder of the user, which itself is open.
+    std::fs::write(root.join(".rustydash-test"), "").unwrap();
+    let list = get(&phone, &path_in("folder?path=", &root)).1;
+    let setting = id_of(&list, ".rustydash-test");
+    for work in ["copy", "move"] {
+        let target = path_in(&format!("{work}?ids={setting}&to="), &home);
+        assert!(post(&phone, &target, b"").contains("400"), "{work}");
+    }
+    let guard = |path: PathBuf| files::guard_place(&path, &phone.shared);
+    assert!(guard(home.join(".bashrc")).is_err() && guard(home.join(r".vscode\x")).is_err());
+    assert!(guard(home.join("rustydash-test")).is_ok());
+    // The documents of this test are somewhere else, and not closed as a whole.
+    let documents = PathBuf::from(r"C:\rustydash-test");
+    let program = Program { places: vec![("documents", documents.clone())], ..Program::default() };
+    let other = tempfile::tempdir().unwrap();
+    let phone_2 = start_with(other.path(), Box::new(program));
+    let guard = |name: &str| files::guard_place(&documents.join(name), &phone_2.shared);
+    assert!(guard("WindowsPowerShell").is_err() && guard(r"powershell\profile.ps1").is_err());
+    assert!(guard("a.txt").is_ok());
+    let inner = get(&phone, &path_in("folder?path=", &roaming)).1;
+    let menu = format!("rename?ids={}&name=x", id_of(&inner, "Microsoft"));
+    assert!(post(&phone, &menu, b"").contains("400") && !roaming.join("x").exists());
+
+    // Neither the folder itself nor a shorter way there.
+    for closed in
+        [home.join(".ssh"), home.join(r"AppData\..\.SSH\"), folder("LOCALAPPDATA").join("RustyDash")]
+    {
+        let (head, why) = get(&phone, &path_in("folder?path=", &closed));
+        assert!(head.contains("400") && why.contains("stays on"), "{}: {why}", closed.display());
+    }
+    let keys = home.join(".ssh").join("id_ed25519");
+    let number = phone.shared.found.lock().number(&keys, true);
+    assert!(files::by_number(&phone.shared, Some(number)).is_none());
+    assert!(files::by_number(&phone.shared, Some(film)).is_some());
+
+    // Opening: the kinds that are known to be harmless, not the others.
+    for (name, is_opened) in
+        [("a.docx", true), ("a.JPG", true), ("a.docm", false), ("a.msc", false), ("a", false)]
+    {
+        std::fs::write(root.join(name), "").unwrap();
+        let list = get(&phone, &path_in("folder?path=", &root)).1;
+        let id = id_of(&list, name);
+        let item = list.split('{').find(|i| i.contains(&format!("\"id\":{id},"))).unwrap();
+        assert_eq!(item.contains("\"stays\":true"), !is_opened, "{item}");
+        // This program opens nothing at all, which comes after the check.
+        let why = ask(&phone, &format!("POST /{{t}}/open?ids={id} HTTP/1.1\r\n\r\n"), b"").1;
+        assert_eq!(why == b"Not available", is_opened, "{name}");
+        std::fs::remove_file(root.join(name)).unwrap();
+    }
+}
+
 #[test]
 fn a_trusted_phone_comes_back() {
     let dir = tempfile::tempdir().unwrap();
     let phone = start(dir.path());
     assert!(get(&phone, "state").1.contains("\"trust\":false"));
-    assert!(post(&phone, "trust?name=iPhone", b"").contains("400") && phone.trust().phones().is_empty());
+    let wish = "trust?name=iPhone&check=123";
+    assert!(post(&phone, wish, b"").contains("400") && phone.trust().phones().is_empty());
     phone.set_allowed(&home(), true).unwrap();
     assert!(get(&phone, "state").1.contains("\"trust\":true"));
     // Nobody can come back yet, so nothing waits for them.
     assert!(phone.shared.door.lock().is_none());
 
     let invite = || {
-        let (head, body) = ask(&phone, "POST /{t}/trust?name=iPhone HTTP/1.1\r\n\r\n", b"");
+        let (head, body) = ask_and_answer(&phone, true);
         let body = String::from_utf8(body).unwrap();
         assert!(head.contains("200"), "{head} {body}");
         let place = phone.shared.door.lock().as_ref().unwrap().place;
-        assert!(body.contains(&format!("\"http://127.0.0.1:{}\"", place.port())), "{body}");
+        assert!(body.ends_with(&format!("\"port\":{}}}", place.port())), "{body}");
         let secret = body.split('"').nth(3).unwrap().trim_matches('/').to_owned();
         (SocketAddr::from((Ipv4Addr::LOCALHOST, place.port())), secret)
     };
@@ -572,7 +886,7 @@ fn a_trusted_phone_comes_back() {
     };
     // Also without a page on the PC, and each door has its own secrets.
     let code = phone.code().unwrap();
-    assert!(state(place, &secret) && !state(place, &code.secret) && !state(code.place, &secret));
+    assert!(state(place, &secret) && !state(place, &pass(&phone)) && !state(code.place, &secret));
     phone.close();
     assert!(state(place, &secret) && state(place, &other));
 
@@ -604,7 +918,7 @@ fn a_code_is_for_one_address() {
     let code = phone.code().unwrap();
     let state = |address: [u8; 4]| {
         let place = SocketAddr::from((address, code.place.port()));
-        let answer = ask_at(place, &format!("GET /{}/state HTTP/1.1\r\n\r\n", code.secret), b"");
+        let answer = ask_at(place, &format!("GET /{}/state HTTP/1.1\r\n\r\n", pass(&phone)), b"");
         answer.is_some_and(|(head, _)| head.contains("200"))
     };
     assert!(state([127, 0, 0, 1]) && !state([127, 0, 0, 2]));
@@ -630,7 +944,7 @@ fn a_running_transfer_ends_with_the_trust() {
     phone.set_allowed(&home(), true).unwrap();
     phone.offer(vec![big]);
     let port = phone.shared.door.lock().as_ref().unwrap().place.port();
-    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    let mut stream = connect_to(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).unwrap();
     stream.write_all(format!("GET /{secret}/file/0 HTTP/1.1\r\n\r\n").as_bytes()).unwrap();
     stream.read_exact(&mut [0; 1000]).unwrap();
     phone.distrust(&phone.trust().phones()[0]).unwrap();
@@ -645,6 +959,14 @@ fn unreadable_files_trust_nobody() {
     std::fs::write(dir.path().join("phones.toml"), "phones = 3").unwrap();
     let trust = trust_in(dir.path());
     assert!(!trust.is_used() && trust.phones().is_empty() && !trust.admits(""));
+    // Secrets that were sent without encryption are good for nothing.
+    let old = "port = 5\n[[networks]]\nid = \"{1}\"\nname = \"Home\"\n\
+               [[phones]]\nname = \"x\"\nkey = \"y\"\nadded = \"\"\nseen = \"\"\n";
+    std::fs::write(dir.path().join("phones.toml"), old).unwrap();
+    let trust = trust_in(dir.path());
+    assert!(trust.phones().is_empty() && trust.allows(&home()) && trust.port() == 5);
+    trust.add("new").unwrap();
+    assert_eq!(trust_in(dir.path()).phones().len(), 1);
     // Asks Windows; there may be no network at all.
     for (address, network) in network::current() {
         assert!(!address.is_unspecified() && !network.id.is_empty());

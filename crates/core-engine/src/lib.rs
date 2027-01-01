@@ -25,6 +25,7 @@ pub mod rank;
 #[cfg(feature = "tool-phone")]
 pub mod remote;
 pub mod router;
+mod seal;
 pub mod snippets;
 #[cfg(feature = "tool-net-live")]
 pub mod speed;

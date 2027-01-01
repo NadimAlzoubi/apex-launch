@@ -133,11 +133,7 @@ pub fn entries(config: &Config) -> Vec<Entry> {
         #[cfg(feature = "tool-phone")]
         of(Field::PhoneChange, "Change files from the phone", Control::Switch(config.phone_change)),
         of(Field::History, "Remember searches", Control::Switch(config.search_history)),
-        of(
-            Field::Clipboard,
-            "Remember copied text (not encrypted)",
-            Control::Switch(config.clipboard.enabled),
-        ),
+        of(Field::Clipboard, "Remember copied text", Control::Switch(config.clipboard.enabled)),
         of(Field::Results, "Most results shown", Control::Steps(config.max_results.to_string())),
         of(Field::Hidden, "Find hidden files", Control::Switch(config.index.include_hidden)),
     ];

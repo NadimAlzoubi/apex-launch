@@ -84,7 +84,7 @@ function note(t){$("note").textContent=t;$("note").hidden=!t;clearTimeout(note.t
 function flash(t){note(t);note.t=setTimeout(()=>{note.t=0;note("")},3000)}
 function connect(){
   clearTimeout(connect.t);$("off").hidden=false;$("why").textContent=T.wait;$("again").hidden=true;
-  const s=ws=new WebSocket(`ws://${location.host}${location.pathname.replace(/[^/]*$/,"")}live`);s.binaryType="arraybuffer";
+  const s=ws=new WebSocket(`wss://${location.host}${location.pathname.replace(/[^/]*$/,"")}live`);s.binaryType="arraybuffer";
   let opened=false;
   s.onopen=()=>{opened=true;alive=Date.now();$("off").hidden=true;connect.n=0;s.send("q "+quality)};
   s.onmessage=e=>{if(s!==ws)return;if(typeof e.data==="string")news(JSON.parse(e.data));else{const d=new DataView(e.data);if(d.getUint8(0)===2)point(d);else chain=chain.then(()=>picture(d,s)).catch(()=>{})}};

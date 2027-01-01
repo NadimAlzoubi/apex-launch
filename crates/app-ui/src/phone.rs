@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use core_engine::desk::name_of;
 use core_engine::phone::{
-    Device, Network, Obstacle, Phone, Received, Trust, addresses, obstacles_around, obstacles_here,
+    Asking, Device, Network, Obstacle, Phone, Received, Trust, addresses, obstacles_around, obstacles_here,
 };
 use core_engine::toolbox::Task;
 use eframe::egui::{self, Key, Modifiers, Rect, Sense, Ui, pos2, vec2};
@@ -36,6 +36,16 @@ const PATIENCE: Duration = Duration::from_secs(20);
 const HERE_EVERY: Duration = Duration::from_secs(5);
 const AROUND_EVERY: Duration = Duration::from_secs(45);
 const CODE: f32 = 236.0;
+
+fn wish(asking: &Asking) -> String {
+    let name = sanitize(&asking.name);
+    if asking.is_lasting {
+        format!("“{name}” wants to be trusted")
+    } else {
+        format!("“{name}” wants to connect")
+    }
+}
+
 /// What is wrong, and what helps.
 fn explain(obstacle: &Obstacle) -> (String, &'static str) {
     const FIREWALL: &str = "Allow RustyDash once; Windows asks for your permission";
@@ -156,10 +166,14 @@ pub struct Link {
     check: Check,
     files: Vec<PathBuf>,
     text: Edit,
+    /// The password for other phones, while it is being typed.
+    password: Option<Edit>,
     /// Text of several lines, which the field cannot show.
     whole: Option<String>,
     /// The phone showed the screen when we last looked.
     was_watched: bool,
+    /// The phone that waits for an answer, when we last looked.
+    asking: Option<Asking>,
     scroll: f32,
 }
 
@@ -206,8 +220,10 @@ impl Launcher {
                 check: Check::new(),
                 files: Vec::new(),
                 text: Edit::default(),
+                password: None,
                 whole: None,
                 was_watched: false,
+                asking: None,
                 scroll: 0.0,
             });
             self.serve_phone(ctx, None);
@@ -324,6 +340,16 @@ impl Launcher {
 
     pub(crate) fn phone_news(&mut self, ctx: &egui::Context) {
         let Some(server) = self.phones.clone() else { return };
+        let asking = server.asking();
+        if let Some(link) = &mut self.phone
+            && link.asking != asking
+        {
+            link.asking.clone_from(&asking);
+            if let Some(asking) = asking {
+                link.scroll = 0.0;
+                self.tell(wish(&asking));
+            }
+        }
         if let Some(link) = &mut self.phone {
             let is_watched = server.is_watched();
             if std::mem::replace(&mut link.was_watched, is_watched) != is_watched && is_watched {
@@ -344,6 +370,10 @@ impl Launcher {
 
     pub(crate) fn phone_text(&mut self, text: &str) {
         if let Some(link) = &mut self.phone {
+            if let Some(password) = &mut link.password {
+                password.insert(text);
+                return;
+            }
             link.text.insert(text);
             link.whole = None;
             link.share();
@@ -352,6 +382,22 @@ impl Launcher {
 
     pub(crate) fn phone_key(&mut self, ctx: &egui::Context, key: Key, repeat: bool, modifiers: Modifiers) {
         let Some(link) = &mut self.phone else { return };
+        if let Some(password) = &mut link.password {
+            match key {
+                Key::Escape if !repeat => link.password = None,
+                Key::Enter if !repeat => self.save_phone_password(),
+                Key::V if modifiers.ctrl => {
+                    let text = clipboard::text(self.host.window()).unwrap_or_default();
+                    password.insert(text.lines().next().unwrap_or_default());
+                }
+                // A password is not copied from here.
+                Key::C | Key::X if modifiers.ctrl => {}
+                _ => {
+                    edit_key(password, key, modifiers);
+                }
+            }
+            return;
+        }
         match key {
             Key::Escape if !repeat => self.phone = None,
             Key::Enter if !repeat && !matches!(&link.server, Some(s) if s.code().is_some()) => {
@@ -451,7 +497,9 @@ impl Launcher {
         };
         let Some((server, code)) = running else {
             ink.frame(place, 8, self.theme.hover, self.theme.key_border);
-            let why = link.trouble.as_deref().unwrap_or("Closed after 15 minutes without a phone");
+            let closed = link.server.as_ref().and_then(|s| s.closed());
+            let why = link.trouble.as_deref().or(closed.as_deref());
+            let why = why.unwrap_or("Closed after 15 minutes without a phone");
             let mut middle = place.center().y - 24.0;
             lines(self, why, Style::new(13.0, self.theme.muted), &mut middle);
             let (_, clicked) = self.button(
@@ -549,6 +597,7 @@ impl Launcher {
         };
         let row_at = |y: f32| Rect::from_min_size(pos2(area.left() + 8.0, y), vec2(area.width() - 16.0, ROW));
 
+        y = self.draw_asking(ui, ink, area, y, link);
         y = self.draw_obstacles(ui, ink, area, y, link);
         if let Some(server) = link.server.clone() {
             let row_at =
@@ -569,7 +618,8 @@ impl Launcher {
             y += 46.0;
             let browses = self.config.phone_browse;
             let label = tr("Show all drives and folders on the phone");
-            let tip = "The phone can open and copy every file that you can open, but not change it";
+            let tip =
+                "The phone can open and copy your files, but not change them. Passwords and keys stay here";
             if self.switch_row(ui, ink, (area, row_at(y)), &label, tip, browses) {
                 self.save_settings(ui.ctx(), |config| config.phone_browse = !browses);
             }
@@ -583,6 +633,7 @@ impl Launcher {
                 }
                 y += 46.0;
             }
+            y = self.draw_password(ui, ink, area, y, link, &server);
             y = self.draw_trust(ui, ink, area, y, &server, link.network.as_ref()) + 14.0;
         }
         heading(self, &mut y, "Text for the phone");
@@ -590,7 +641,8 @@ impl Launcher {
         ink.frame(field, 7, self.theme.hover, self.theme.accent.gamma_multiply(0.7));
         let id = ui.scope_id().with("phone text");
         let hint = "Type or paste; it appears on the phone";
-        let look = Look { size: 14.0, color: self.theme.text, hint, focused: true, secret: false, id };
+        let focused = link.password.is_none();
+        let look = Look { size: 14.0, color: self.theme.text, hint, focused, secret: false, id };
         text_field(
             &mut self.text,
             &self.theme,
@@ -675,6 +727,112 @@ impl Launcher {
         link.scroll = link.scroll.clamp(0.0, (content - area.height()).max(0.0));
         draw_scrollbar(frame, area, link.scroll, content, self.theme.key_border);
         chosen
+    }
+
+    /// What phones are asked for that have the code but are not trusted; returns
+    /// where the next thing goes.
+    fn draw_password(
+        &mut self,
+        ui: &Ui,
+        ink: &Ink,
+        area: Rect,
+        y: f32,
+        link: &mut Link,
+        server: &Phone,
+    ) -> f32 {
+        let row = Rect::from_min_size(pos2(area.left() + 8.0, y), vec2(area.width() - 16.0, 44.0));
+        let (at, end) = (pos2(row.left() + 14.0, row.center().y), pos2(row.right() - 12.0, row.center().y));
+        if let Some(password) = &mut link.password {
+            let (left, save) = self.button(ui, ink, end, "Save", Weight::Main, "password save");
+            let end = pos2(left - 8.0, end.y);
+            let (left, cancel) = self.button(ui, ink, end, "Cancel", Weight::Plain, "password cancel");
+            let field = Rect::from_min_max(pos2(at.x, y + 6.0), pos2(left - 10.0, y + 38.0));
+            ink.frame(field, 7, self.theme.hover, self.theme.accent.gamma_multiply(0.7));
+            let id = ui.scope_id().with("phone password");
+            let hint = "At least 6 characters";
+            let look = Look { size: 14.0, color: self.theme.text, hint, focused: true, secret: true, id };
+            let place = field.shrink2(vec2(9.0, 1.0));
+            text_field(&mut self.text, &self.theme, ui, ink, place, password, &look);
+            if cancel {
+                link.password = None;
+            } else if save {
+                self.keep_password(server, link);
+            }
+            return y + 46.0;
+        }
+        let is_set = server.trust().has_password();
+        let hit = ink.interact(ui, row.intersect(area), ui.scope_id().with("password row"), Sense::hover());
+        if hit.hovered() {
+            self.tip = Some(if is_set {
+                "Whoever has the code must also know the password. Trusted phones need neither"
+            } else {
+                "Without a password, you allow every phone here that is not trusted"
+            });
+        }
+        let label = if is_set { "Change" } else { "Set a password…" };
+        let (mut left, change) = self.button(ui, ink, end, label, Weight::Plain, "password set");
+        if is_set {
+            let end = pos2(left - 8.0, end.y);
+            let removed = self.button(ui, ink, end, "Remove", Weight::Plain, "password remove");
+            left = removed.0;
+            if removed.1
+                && let Err(why) = server.set_password(None)
+            {
+                self.set_notice(why);
+            }
+        }
+        if change {
+            link.password = Some(Edit::default());
+        }
+        let style = Style::new(14.0, self.theme.text);
+        let label =
+            tr(if is_set { "Other phones need the password" } else { "Ask me before a phone connects" });
+        self.text.write(ink, at, Side::Start, &label, style, left - at.x - 10.0, None);
+        y + 46.0
+    }
+
+    fn save_phone_password(&mut self) {
+        let Some(mut link) = self.phone.take() else { return };
+        if let Some(server) = link.server.clone() {
+            self.keep_password(&server, &mut link);
+        }
+        self.phone = Some(link);
+    }
+
+    fn keep_password(&mut self, server: &Phone, link: &mut Link) {
+        let Some(password) = &link.password else { return };
+        match server.set_password(Some(password.text())) {
+            Ok(()) => {
+                link.password = None;
+                self.tell("The password is set. There is a new code for it".into());
+            }
+            Err(why) => self.set_notice(why),
+        }
+    }
+
+    /// A phone that wants to come in, or to come back without a code: only the
+    /// user knows whether it is theirs.
+    fn draw_asking(&mut self, ui: &Ui, ink: &Ink, area: Rect, y: f32, link: &Link) -> f32 {
+        let Some((server, asking)) = link.server.as_ref().and_then(|s| Some((s, s.asking()?))) else {
+            return y;
+        };
+        let card = Rect::from_min_size(pos2(area.left() + 8.0, y), vec2(area.width() - 16.0, 112.0));
+        ink.frame(card, 9, self.theme.hover, self.theme.accent);
+        let (left, width) = (card.left() + 14.0, card.width() - 28.0);
+        let title = tr(&wish(&asking)).into_owned();
+        let style = Style::new(13.5, self.theme.text).font(Font::Semibold);
+        self.text.write(ink, pos2(left, y + 20.0), Side::Start, &title, style, width, None);
+        let help = tr(&format!("Allow it only if your phone shows the number {}", asking.check)).into_owned();
+        let style = Style::new(12.5, self.theme.muted);
+        self.text.write(ink, pos2(left, y + 44.0), Side::Start, &help, style, width, None);
+        let end = pos2(card.right() - 14.0, y + 82.0);
+        let (next, yes) = self.button(ui, ink, end, "Allow", Weight::Main, "trust yes");
+        let (_, no) =
+            self.button(ui, ink, pos2(next - 10.0, end.y), "Do not allow", Weight::Plain, "trust no");
+        if yes || no {
+            server.answer(yes);
+        }
+        y + card.height() + 12.0
     }
 
     /// What may keep the phone away; returns where the next thing goes.

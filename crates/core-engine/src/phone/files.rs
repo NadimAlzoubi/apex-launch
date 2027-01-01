@@ -7,8 +7,8 @@ use std::io::ErrorKind;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crossbeam_channel::unbounded;
@@ -81,6 +81,45 @@ const PROGRAMS: [&str; 30] = [
     "application",
 ];
 
+/// Besides pictures, sound and films, only these are opened on the screen of
+/// the PC: anything else may run something.
+const OPENED: [&str; 33] = [
+    "pdf", "txt", "md", "log", "csv", "tsv", "json", "xml", "yaml", "yml", "toml", "ini", "srt", "vtt",
+    "html", "htm", "svg", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf", "epub",
+    "zip", "rar", "7z", "tif", "tiff",
+];
+
+/// Passwords, keys, and what the browsers and this program know: no phone gets
+/// to see these. Each below the folder that a variable names.
+const PRIVATE: [(&str, &str); 22] = [
+    ("LOCALAPPDATA", "RustyDash"),
+    ("APPDATA", "RustyDash"),
+    ("USERPROFILE", ".ssh"),
+    ("USERPROFILE", ".gnupg"),
+    ("USERPROFILE", ".aws"),
+    ("USERPROFILE", ".azure"),
+    ("USERPROFILE", ".kube"),
+    ("USERPROFILE", ".git-credentials"),
+    ("USERPROFILE", ".netrc"),
+    ("USERPROFILE", "_netrc"),
+    ("APPDATA", "gnupg"),
+    ("APPDATA", r"Microsoft\Credentials"),
+    ("APPDATA", r"Microsoft\Protect"),
+    ("APPDATA", r"Microsoft\Vault"),
+    ("LOCALAPPDATA", r"Microsoft\Credentials"),
+    ("LOCALAPPDATA", r"Microsoft\Vault"),
+    ("LOCALAPPDATA", r"Google\Chrome\User Data"),
+    ("LOCALAPPDATA", r"Microsoft\Edge\User Data"),
+    ("LOCALAPPDATA", r"BraveSoftware\Brave-Browser\User Data"),
+    ("LOCALAPPDATA", r"Chromium\User Data"),
+    ("APPDATA", "Opera Software"),
+    ("APPDATA", r"Mozilla\Firefox\Profiles"),
+];
+
+static PRIVATE_KEYS: LazyLock<Vec<String>> = LazyLock::new(|| {
+    PRIVATE.iter().filter_map(|(root, below)| Some(key(&whole(&variable(root)?.join(below))))).collect()
+});
+
 type Answer = Result<String, String>;
 
 fn is_in(path: &str, folder: &str) -> bool {
@@ -99,6 +138,21 @@ fn real(path: &Path) -> PathBuf {
     std::fs::canonicalize(parent).map_or_else(|_| path.into(), |parent| parent.join(name))
 }
 
+/// The same, and a link to a folder is that folder.
+fn whole(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| real(path))
+}
+
+/// For a path without links in it.
+fn is_private(path: &Path) -> bool {
+    let key = key(path);
+    PRIVATE_KEYS.iter().any(|private| is_in(&key, private))
+}
+
+fn refuse_private(path: &Path) -> Result<(), String> {
+    if is_private(&whole(path)) { Err("This stays on the computer".into()) } else { Ok(()) }
+}
+
 fn variable(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute())
 }
@@ -112,7 +166,9 @@ fn folder_from(text: &str) -> Result<PathBuf, String> {
     if !is_on_drive || path[2..].contains(':') {
         return Err("This folder does not exist".into());
     }
-    Ok(path.into())
+    let path = PathBuf::from(path);
+    refuse_private(&path)?;
+    Ok(path)
 }
 
 fn explain(error: &std::io::Error) -> String {
@@ -140,7 +196,7 @@ fn allowed(is_allowed: bool, what: &str) -> Result<(), String> {
 pub fn by_number(shared: &Shared, number: Option<u64>) -> Option<PathBuf> {
     let (path, is_indexed) = shared.found.lock().get(number?)?;
     let may = shared.host.may_browse() || (is_indexed && shared.host.may_search());
-    may.then(|| path.to_path_buf())
+    (may && refuse_private(&path).is_ok()).then(|| path.to_path_buf())
 }
 
 fn chosen(request: &Request, shared: &Shared) -> Result<Vec<PathBuf>, String> {
@@ -185,6 +241,11 @@ fn kind_name(kind: Kind, name: &str) -> &'static str {
     }
 }
 
+fn is_opened(path: &Path) -> bool {
+    let extension = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
+    media_type(path).is_some() || extension.is_some_and(|e| OPENED.contains(&&*e))
+}
+
 fn is_program(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, e)| PROGRAMS.contains(&&*e.to_ascii_lowercase()))
 }
@@ -223,12 +284,13 @@ impl Item {
         let view = if self.is_folder { "" } else { view(&self.path, kind, &name) };
         let folder = self.path.parent().filter(|_| with_folder).map(|p| p.to_string_lossy().into_owned());
         format!(
-            "{{\"id\":{number},\"name\":{},\"kind\":\"{}\",\"view\":\"{view}\",\"size\":{},\"time\":{}{}{}}}",
+            "{{\"id\":{number},\"name\":{},\"kind\":\"{}\",\"view\":\"{view}\",\"size\":{},\"time\":{}{}{}{}}}",
             json(&name),
             kind_name(kind, &name),
             self.size,
             self.modified,
             if self.is_hidden { ",\"hidden\":true" } else { "" },
+            if self.is_folder || is_opened(&self.path) { "" } else { ",\"stays\":true" },
             folder.map_or(String::new(), |f| format!(",\"folder\":{}", json(&f))),
         )
     }
@@ -237,8 +299,9 @@ impl Item {
 /// `is_indexed`: phones that may only search may also have these.
 fn list(shared: &Shared, items: &[Item], with_folder: bool, is_indexed: bool, more: &str) -> String {
     let mut found = shared.found.lock();
-    let items: Vec<String> =
-        items.iter().map(|i| i.write(found.number(&i.path, is_indexed), with_folder)).collect();
+    // In its own folder it is named, though nobody gets in.
+    let items = items.iter().filter(|i| !with_folder || !is_private(&i.path));
+    let items: Vec<String> = items.map(|i| i.write(found.number(&i.path, is_indexed), with_folder)).collect();
     format!("{{\"list\":[{}]{more}}}", items.join(","))
 }
 
@@ -326,7 +389,7 @@ pub fn folder(request: &Request, shared: &Shared) -> Answer {
     }
     let (free, _) = os::room(&path);
     let parent = path.parent().map_or("null".into(), |p| json(&p.to_string_lossy()));
-    let can_change = shared.host.may_change() && guard_inside(&path).is_ok();
+    let can_change = shared.host.may_change() && guard_place(&path, shared).is_ok();
     let path = json(&path.to_string_lossy());
     let more = format!(
         ",\"path\":{path},\"parent\":{parent},\"free\":{free},\"cut\":{is_cut},\"change\":{can_change}"
@@ -466,7 +529,8 @@ pub fn web_subtitles(path: &Path) -> Option<String> {
 
 // --- several files at once
 
-/// Everything in some files and folders. Links are not followed.
+/// Everything in some files and folders. Links are not followed, and what is
+/// private stays out.
 #[derive(Default)]
 struct Tree {
     /// Path below the first folder, and its source.
@@ -492,6 +556,7 @@ impl Tree {
         for (top, path) in tops.iter().enumerate() {
             let facts = std::fs::symlink_metadata(path).map_err(|e| with_name(&explain(&e), path))?;
             let mut waiting = vec![(PathBuf::new(), facts)];
+            let here = whole(path);
             while let Some((below, facts)) = waiting.pop() {
                 let source = if below.as_os_str().is_empty() { path.clone() } else { path.join(&below) };
                 let is_folder = facts.is_dir();
@@ -500,6 +565,10 @@ impl Tree {
                 }
                 if tree.parts.len() >= MOST_TOGETHER {
                     return Err("Too many files at once".into());
+                }
+                if is_private(&here.join(&below)) {
+                    tree.left_out.push(source);
+                    continue;
                 }
                 if is_folder {
                     match std::fs::read_dir(&source) {
@@ -648,11 +717,8 @@ fn guard(path: &Path, shared: &Shared) -> Result<(), String> {
     if path.parent().is_none() || is_system || facts.is_symlink() {
         return refuse();
     }
-    let here = real(path);
-    if let Some(parent) = here.parent() {
-        guard_inside(parent)?;
-    }
-    let here = key(&here);
+    guard_place(path, shared)?;
+    let here = key(&real(path));
     let mut kept: Vec<PathBuf> = shared.host.places().into_iter().map(|(_, path)| path).collect();
     kept.extend(
         ["USERPROFILE", "PUBLIC", "APPDATA", "LOCALAPPDATA", "ProgramData", "OneDrive"]
@@ -663,12 +729,34 @@ fn guard(path: &Path, shared: &Shared) -> Result<(), String> {
     if kept.iter().any(|kept| is_in(&key(&real(kept)), &here)) { refuse() } else { Ok(()) }
 }
 
-/// Whether anything may be put into this folder.
-fn guard_inside(folder: &Path) -> Result<(), String> {
-    let here = std::fs::canonicalize(folder).map_or_else(|_| key(folder), |f| key(&f));
-    let closed = ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"];
-    if closed.into_iter().filter_map(variable).any(|c| is_in(&here, &key(&c))) {
-        return Err(with_name("This is not changed from the phone", folder));
+/// Whether a file or folder may be here, which need not exist yet. Closed are
+/// Windows, the programs with all their settings, and every place from which
+/// something is run without being asked: at the next logon, for example, or
+/// when a terminal is opened.
+pub fn guard_place(place: &Path, shared: &Shared) -> Result<(), String> {
+    let here = key(&whole(place));
+    let is_below = |folder: &Path| is_in(&here, &key(&whole(folder)));
+    // Tests and trial runs work in there.
+    if cfg!(debug_assertions) && is_below(&std::env::temp_dir()) {
+        return Ok(());
+    }
+    let closed = [
+        "SystemRoot",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "ProgramData",
+        "APPDATA",
+        "LOCALAPPDATA",
+    ];
+    let documents = shared.host.places().into_iter().filter(|(name, _)| *name == "documents");
+    let scripts = documents.flat_map(|(_, path)| [path.join("PowerShell"), path.join("WindowsPowerShell")]);
+    // `.ssh`, `.gitconfig`, `.bashrc` and the like.
+    let is_setting = variable("USERPROFILE").is_some_and(|home| {
+        here.strip_prefix(&key(&whole(&home))).is_some_and(|rest| rest.starts_with(r"\."))
+    });
+    if is_setting || closed.into_iter().filter_map(variable).chain(scripts).any(|c| is_below(&c)) {
+        return Err(with_name("This is not changed from the phone", place));
     }
     Ok(())
 }
@@ -684,7 +772,7 @@ pub fn target(request: &Request, shared: &Shared) -> Result<PathBuf, String> {
     if !folder.is_dir() {
         return Err("This folder does not exist".into());
     }
-    guard_inside(&folder)?;
+    guard_place(&folder, shared)?;
     Ok(folder)
 }
 
@@ -695,6 +783,7 @@ fn new_name(request: &Request) -> Result<String, String> {
 
 pub fn make_folder(request: &Request, shared: &Shared) -> Result<(), String> {
     let place = target(request, shared)?.join(new_name(request)?);
+    guard_place(&place, shared)?;
     std::fs::create_dir(place).map_err(|e| explain(&e))
 }
 
@@ -705,6 +794,7 @@ pub fn rename(request: &Request, shared: &Shared) -> Result<(), String> {
     guard(path, shared)?;
     let (old, new) = (name_of(path), new_name(request)?);
     let place = path.with_file_name(&new);
+    guard_place(&place, shared)?;
     // `a.txt` to `A.txt` is the same file.
     if old.to_lowercase() != new.to_lowercase() && place.symlink_metadata().is_ok() {
         return Err("This name is taken".into());
@@ -717,8 +807,12 @@ pub fn open(request: &Request, shared: &Shared) -> Result<(), String> {
     may_change(shared)?;
     let paths = chosen(request, shared)?;
     let path = paths.first().ok_or("It does not exist any more")?;
-    if !path.is_dir() && is_program(&name_of(path)) {
-        return Err("Programs are not started from here".into());
+    if !path.is_dir() && !is_opened(path) {
+        return Err(if is_program(&name_of(path)) {
+            "Programs are not started from here".into()
+        } else {
+            "Files of this kind are opened only on the computer".into()
+        });
     }
     shared.host.open(path)
 }
@@ -740,6 +834,7 @@ pub fn begin(work: Work, request: &Request, shared: &Arc<Shared>) -> Answer {
             guard(path, shared)?;
         }
         if let Some(to) = &to {
+            guard_place(&to.join(name_of(path)), shared)?;
             if path.is_dir() && is_in(&key(&real(to)), &key(&real(path))) {
                 return Err(with_name("A folder cannot go into itself", path));
             }

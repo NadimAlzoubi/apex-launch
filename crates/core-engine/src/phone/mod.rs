@@ -3,10 +3,11 @@
 //!
 //! There are two ways in, and each needs a secret that is part of the address:
 //!
-//! * a code to scan, which is good only while the page with it is open;
+//! * a code to scan, which is good only while the page with it is open. Whoever
+//!   has it also needs the password, or somebody at the PC who lets them in;
 //! * the icon on a phone that the user trusts, in the networks chosen for that.
 //!
-//! The connection is not encrypted.
+//! The connection is encrypted, except for the page that leads there.
 
 mod files;
 mod firewall;
@@ -14,6 +15,7 @@ pub(crate) mod http;
 mod network;
 mod obstacle;
 mod serve;
+pub(crate) mod tls;
 mod trust;
 mod zip;
 
@@ -40,6 +42,8 @@ pub use trust::{Device, Trust};
 const OPEN_FOR: Duration = Duration::from_secs(15 * 60);
 /// The page asks for news every two seconds while it is open.
 const GONE_AFTER: Duration = Duration::from_secs(8);
+/// Nobody reads a question and answers it faster.
+const TOO_SOON: Duration = Duration::from_millis(700);
 /// Windows says when a network changes; this is for what it leaves out.
 const LOOK_EVERY: Duration = Duration::from_secs(120);
 /// Files and folders that a phone can still ask for.
@@ -151,12 +155,30 @@ pub struct Code {
     pub address: Ipv4Addr,
     pub url: String,
     pub picture: Arc<Picture>,
+    #[cfg(test)]
     place: SocketAddr,
     secret: String,
 }
 
+/// A phone that wants something, until somebody at the PC answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asking {
+    pub name: String,
+    /// It wants to be trusted from now on, not only to come in now.
+    pub is_lasting: bool,
+    /// Digits that the phone shows as well, to tell it from another one.
+    pub check: String,
+    since: Instant,
+    answer: Option<bool>,
+}
+
 struct Session {
     code: Code,
+    /// The secrets of phones that have shown the one of the code and were let
+    /// in: whoever only saw the code has none of them.
+    passes: Vec<String>,
+    /// Wrong passwords, and refusals at the PC.
+    misses: u32,
     /// The last sign of life, or the start.
     used: Instant,
     _door: Door,
@@ -236,6 +258,14 @@ pub(crate) struct Shared {
     /// The last sign of life from any phone.
     seen: Mutex<Option<Instant>>,
     connections: AtomicUsize,
+    identity: tls::Identity,
+    /// Why the code was closed, if not by the user.
+    closed: Mutex<Option<String>>,
+    /// One password after the other.
+    entering: Mutex<()>,
+    /// Connections that have not shown a secret yet, by where they come from.
+    strangers: Mutex<HashMap<IpAddr, usize>>,
+    asking: Mutex<Option<Asking>>,
     /// The phone may see and control this PC.
     remote: AtomicBool,
     /// Counts viewers; only the latest one goes on.
@@ -352,9 +382,19 @@ fn secret() -> Result<String, String> {
     Ok(bytes.iter().map(|b| char::from(LETTERS[usize::from(b % 32)])).collect())
 }
 
-fn draw(url: String, address: Ipv4Addr, place: SocketAddr, secret: String) -> Result<Code, String> {
+/// Browsers keep what follows the `#` to themselves. The first page is not
+/// encrypted, but it says nothing and leads to the one that is.
+fn draw(place: SocketAddr, address: Ipv4Addr, secret: String) -> Result<Code, String> {
+    let url = format!("http://{place}/#{secret}");
     let picture = Arc::new(qr::encode(&url).ok_or("The address does not fit into a QR code")?);
-    Ok(Code { address, url, picture, place, secret })
+    Ok(Code {
+        address,
+        url,
+        picture,
+        #[cfg(test)]
+        place,
+        secret,
+    })
 }
 
 impl Phone {
@@ -362,6 +402,9 @@ impl Phone {
     /// [`Self::open`].
     pub fn new(inbox: PathBuf, arabic: bool, trust: Trust, host: Box<dyn Host>) -> Result<Self, String> {
         let shared = Arc::new(Shared {
+            identity: trust.identity()?,
+            closed: Mutex::default(),
+            entering: Mutex::default(),
             host,
             trust,
             arabic: AtomicBool::new(arabic),
@@ -381,6 +424,8 @@ impl Phone {
             pdf: Mutex::default(),
             seen: Mutex::default(),
             connections: AtomicUsize::new(0),
+            strangers: Mutex::default(),
+            asking: Mutex::default(),
             remote: AtomicBool::new(false),
             viewer: AtomicUsize::new(0),
             is_watched: AtomicBool::new(false),
@@ -418,8 +463,10 @@ impl Phone {
         let door = Door::open(&self.shared, Some(address), 0)
             .map_err(|e| format!("The connection could not be opened: {e}"))?;
         let (place, secret) = (SocketAddr::from((address, door.place.port())), secret()?);
-        let code = draw(format!("http://{place}/{secret}/"), address, place, secret)?;
-        *self.shared.session.lock() = Some(Session { code, used: Instant::now(), _door: door });
+        let code = draw(place, address, secret)?;
+        *self.shared.closed.lock() = None;
+        *self.shared.session.lock() =
+            Some(Session { code, passes: Vec::new(), misses: 0, used: Instant::now(), _door: door });
         self.shared.remote.store(false, Ordering::Relaxed);
         self.close_when_idle();
         Ok(())
@@ -463,18 +510,15 @@ impl Phone {
         self.shared.session.lock().as_ref().map(|s| s.code.clone())
     }
 
+    /// Why there is no code any more, if not for lack of use.
+    pub fn closed(&self) -> Option<String> {
+        self.shared.closed.lock().clone()
+    }
+
     /// Let the phone see the screen and use mouse and keyboard. The code then
     /// leads right there.
     pub fn set_remote(&self, allowed: bool) {
         self.shared.remote.store(allowed, Ordering::Relaxed);
-        if let Some(session) = &mut *self.shared.session.lock() {
-            let code = session.code.clone();
-            let page = if allowed { "screen" } else { "" };
-            let url = format!("http://{}/{}/{page}", code.place, code.secret);
-            if let Ok(code) = draw(url, code.address, code.place, code.secret) {
-                session.code = code;
-            }
-        }
     }
 
     pub fn is_remote(&self) -> bool {
@@ -519,8 +563,36 @@ impl Phone {
         self.shared.seen.lock().is_some_and(|t| t.elapsed() < GONE_AFTER)
     }
 
+    /// The phone that waits for an answer.
+    pub fn asking(&self) -> Option<Asking> {
+        self.shared.asking.lock().clone().filter(|a| a.answer.is_none())
+    }
+
+    /// Trust the phone that asks, or not. A click that was meant for what was
+    /// there a moment ago does not count, and neither does one that may come
+    /// from the phone itself, because it controls this PC.
+    pub fn answer(&self, yes: bool) {
+        let is_watched = self.is_watched();
+        if let Some(asking) = &mut *self.shared.asking.lock()
+            && asking.since.elapsed() > TOO_SOON
+        {
+            asking.answer = Some(yes && !is_watched);
+        }
+    }
+
     pub fn trust(&self) -> &Trust {
         &self.shared.trust
+    }
+
+    /// What phones that are not trusted are asked for; without one, they have to
+    /// be let in here. Whoever is connected with the code has to come in again.
+    pub fn set_password(&self, password: Option<&str>) -> Result<(), String> {
+        self.shared.trust.set_password(password)?;
+        let Some(code) = self.code() else { return Ok(()) };
+        let is_remote = self.is_remote();
+        self.open(code.address)?;
+        self.set_remote(is_remote);
+        Ok(())
     }
 
     /// Why trusted phones cannot connect.
