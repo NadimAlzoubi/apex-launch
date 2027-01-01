@@ -19,7 +19,7 @@ other computers. It is written in Rust with a native UI
 <p dir="rtl" align="right">مشغّل برامج وبحث فوري عن الملفات في Windows، يعمل دون إنترنت، وواجهته بالعربية أو الإنجليزية. يدعم البحث بالأسماء العربية، والكتابة من اليمين إلى اليسار، وتصحيح النص المكتوب بلغة لوحة المفاتيح الخطأ. وفيه أدوات PDF كاملة، وإعادة تسمية جماعية، وتبادل الملفات والنصوص مع الهاتف برمز QR، واستخدام الهاتف ماسحًا ضوئيًا، وعرض شاشة الكمبيوتر على الهاتف والتحكم بها.</p>
 
 **[Download the installer](https://github.com/NadimAlzoubi/rustydash/releases/latest)**
-for Windows 10 or 11 (64-bit). It is not code-signed, so Windows may warn before
+for Windows 10 or 11 (64-bit), or see the [website](https://nadim.pro/rustydash). It is not code-signed, so Windows may warn before
 it starts: choose *More info*, then *Run anyway*.
 
 Up to version 0.8.0 this program was called **apex-launch**. The RustyDash installer
