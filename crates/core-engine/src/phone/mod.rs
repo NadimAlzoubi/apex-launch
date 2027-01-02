@@ -9,6 +9,7 @@
 //!
 //! The connection is encrypted, except for the page that leads there.
 
+mod edit;
 mod files;
 mod firewall;
 pub(crate) mod http;
@@ -116,6 +117,11 @@ pub trait Host: Send + Sync {
     fn may_change(&self) -> bool {
         false
     }
+    /// The user allows phones to see the screen and use mouse and keyboard. It
+    /// counts at any moment, so that switching it off ends it.
+    fn may_control(&self) -> bool {
+        false
+    }
     /// Files that fit, the best first.
     fn find(&self, _text: &str, _most: usize) -> Vec<PathBuf> {
         Vec::new()
@@ -181,6 +187,8 @@ struct Session {
     misses: u32,
     /// The last sign of life, or the start.
     used: Instant,
+    /// The code is not shown any more: it lets nobody in, but who is in stays.
+    is_shut: bool,
     _door: Door,
 }
 
@@ -253,6 +261,10 @@ pub(crate) struct Shared {
     announced: AtomicUsize,
     found: Mutex<Found>,
     jobs: Mutex<Vec<Arc<files::Job>>>,
+    /// What files were like before they were changed from a phone.
+    copies: Arc<crate::before::Copies>,
+    /// Held while a file is compared and written.
+    saving: Mutex<()>,
     #[cfg(feature = "tool-pdf")]
     pdf: Mutex<Option<OpenPdf>>,
     /// The last sign of life from any phone.
@@ -266,8 +278,6 @@ pub(crate) struct Shared {
     /// Connections that have not shown a secret yet, by where they come from.
     strangers: Mutex<HashMap<IpAddr, usize>>,
     asking: Mutex<Option<Asking>>,
-    /// The phone may see and control this PC.
-    remote: AtomicBool,
     /// Counts viewers; only the latest one goes on.
     viewer: AtomicUsize,
     is_watched: AtomicBool,
@@ -420,13 +430,14 @@ impl Phone {
             announced: AtomicUsize::new(0),
             found: Mutex::default(),
             jobs: Mutex::default(),
+            copies: Arc::default(),
+            saving: Mutex::default(),
             #[cfg(feature = "tool-pdf")]
             pdf: Mutex::default(),
             seen: Mutex::default(),
             connections: AtomicUsize::new(0),
             strangers: Mutex::default(),
             asking: Mutex::default(),
-            remote: AtomicBool::new(false),
             viewer: AtomicUsize::new(0),
             is_watched: AtomicBool::new(false),
         });
@@ -458,16 +469,35 @@ impl Phone {
         self.shared.arabic.store(arabic, Ordering::Relaxed);
     }
 
-    /// Make a new code for one address of this PC.
+    /// Make a new code for one address of this PC. Phones that were let in before
+    /// [`Self::leave`] stay, if it is still the same address.
     pub fn open(&self, address: Ipv4Addr) -> Result<(), String> {
+        let secret = secret()?;
+        *self.shared.closed.lock() = None;
+        let is_reused = match &mut *self.shared.session.lock() {
+            Some(session) if session.is_shut && session.code.address == address => {
+                let place = SocketAddr::from((address, session._door.place.port()));
+                session.code = draw(place, address, secret.clone())?;
+                (session.is_shut, session.misses, session.used) = (false, 0, Instant::now());
+                true
+            }
+            _ => false,
+        };
+        if is_reused {
+            self.close_when_idle();
+            return Ok(());
+        }
         let door = Door::open(&self.shared, Some(address), 0)
             .map_err(|e| format!("The connection could not be opened: {e}"))?;
-        let (place, secret) = (SocketAddr::from((address, door.place.port())), secret()?);
-        let code = draw(place, address, secret)?;
-        *self.shared.closed.lock() = None;
-        *self.shared.session.lock() =
-            Some(Session { code, passes: Vec::new(), misses: 0, used: Instant::now(), _door: door });
-        self.shared.remote.store(false, Ordering::Relaxed);
+        let code = draw(SocketAddr::from((address, door.place.port())), address, secret)?;
+        *self.shared.session.lock() = Some(Session {
+            code,
+            passes: Vec::new(),
+            misses: 0,
+            used: Instant::now(),
+            is_shut: false,
+            _door: door,
+        });
         self.close_when_idle();
         Ok(())
     }
@@ -495,10 +525,18 @@ impl Phone {
         });
     }
 
-    /// The code is no longer good, and nothing is offered. Trusted phones stay.
-    pub fn close(&self) {
-        *self.shared.session.lock() = None;
-        self.shared.remote.store(false, Ordering::Relaxed);
+    /// The code is not shown any more, and nothing is offered. Trusted phones
+    /// stay; others only while they may control this PC, which has to go on
+    /// without the page on this PC, until they are away for a while.
+    pub fn leave(&self) {
+        let goes_on = self.shared.host.may_control();
+        {
+            let mut session = self.shared.session.lock();
+            match &mut *session {
+                Some(s) if goes_on && !s.passes.is_empty() => s.is_shut = true,
+                _ => *session = None,
+            }
+        }
         self.shared.offered.lock().clear();
         self.shared.text.lock().clear();
         self.shared.received.lock().clear();
@@ -507,22 +545,12 @@ impl Phone {
 
     /// `None` before [`Self::open`], and when nobody used it for a while.
     pub fn code(&self) -> Option<Code> {
-        self.shared.session.lock().as_ref().map(|s| s.code.clone())
+        self.shared.session.lock().as_ref().filter(|s| !s.is_shut).map(|s| s.code.clone())
     }
 
     /// Why there is no code any more, if not for lack of use.
     pub fn closed(&self) -> Option<String> {
         self.shared.closed.lock().clone()
-    }
-
-    /// Let the phone see the screen and use mouse and keyboard. The code then
-    /// leads right there.
-    pub fn set_remote(&self, allowed: bool) {
-        self.shared.remote.store(allowed, Ordering::Relaxed);
-    }
-
-    pub fn is_remote(&self) -> bool {
-        self.shared.remote.load(Ordering::Relaxed)
     }
 
     /// The phone shows the screen right now.
@@ -588,11 +616,9 @@ impl Phone {
     /// be let in here. Whoever is connected with the code has to come in again.
     pub fn set_password(&self, password: Option<&str>) -> Result<(), String> {
         self.shared.trust.set_password(password)?;
-        let Some(code) = self.code() else { return Ok(()) };
-        let is_remote = self.is_remote();
-        self.open(code.address)?;
-        self.set_remote(is_remote);
-        Ok(())
+        let code = self.code();
+        *self.shared.session.lock() = None;
+        code.map_or(Ok(()), |code| self.open(code.address))
     }
 
     /// Why trusted phones cannot connect.

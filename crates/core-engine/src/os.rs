@@ -427,7 +427,6 @@ pub fn quote(argument: &str) -> String {
 }
 
 /// Room for more files where this folder is, and the size of that drive.
-#[cfg(any(feature = "tool-bench", feature = "tool-download", feature = "tool-phone"))]
 pub fn room(path: &std::path::Path) -> (u64, u64) {
     let path = wide(&path.to_string_lossy());
     let (mut free, mut size) = (0, 0);
@@ -444,13 +443,11 @@ pub fn room(path: &std::path::Path) -> (u64, u64) {
 }
 
 /// Room for more files where this folder is.
-#[cfg(any(feature = "tool-bench", feature = "tool-download"))]
 pub fn free_bytes(path: &std::path::Path) -> u64 {
     room(path).0
 }
 
 /// Move a file or a folder to the Recycle Bin.
-#[cfg(any(feature = "tool-dupes", feature = "tool-phone"))]
 pub fn recycle(path: &std::path::Path) -> bool {
     use windows_sys::Win32::UI::Shell::{
         FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING,
@@ -470,6 +467,42 @@ pub fn recycle(path: &std::path::Path) -> bool {
     // SAFETY: `from` is doubly NUL-terminated and outlives the call.
     let code = unsafe { SHFileOperationW(&mut operation) };
     code == 0 && operation.fAnyOperationsAborted == 0
+}
+
+/// Windows deletes for good where there is no Recycle Bin.
+pub fn has_bin(path: &std::path::Path) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    const FIXED: u32 = 3;
+    // A folder may lead to another drive.
+    let parent = path.parent().and_then(|p| std::fs::canonicalize(p).ok());
+    let here = parent.as_deref().unwrap_or(path).to_string_lossy();
+    let root = here.strip_prefix(r"\\?\").unwrap_or(&here).get(..3).map(wide);
+    // SAFETY: the path is NUL-terminated.
+    root.is_some_and(|root| unsafe { GetDriveTypeW(root.as_ptr()) } == FIXED)
+}
+
+/// Put `new` in the place of `old`, which keeps its permissions and the day it
+/// was made. There is no moment in which neither of them is there.
+pub fn replace(new: &std::path::Path, old: &std::path::Path) -> std::io::Result<()> {
+    use windows_sys::Win32::Foundation::{ERROR_SHARING_VIOLATION, ERROR_UNABLE_TO_REMOVE_REPLACED};
+    use windows_sys::Win32::Storage::FileSystem::{REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW};
+    let (to, from) = (wide(&old.to_string_lossy()), wide(&new.to_string_lossy()));
+    let (none, unused) = (std::ptr::null(), std::ptr::null());
+    // SAFETY: both paths are NUL-terminated, and the others may be left out.
+    let is_done = unsafe {
+        ReplaceFileW(to.as_ptr(), from.as_ptr(), none, REPLACEFILE_IGNORE_MERGE_ERRORS, unused, unused)
+    };
+    if is_done != 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error().map(|e| e as u32) {
+        Some(ERROR_SHARING_VIOLATION | ERROR_UNABLE_TO_REMOVE_REPLACED) => {
+            Err(std::io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION as i32))
+        }
+        // Some drives do not know this.
+        _ => std::fs::rename(new, old),
+    }
 }
 
 /// Let a file have holes. Without this, Windows writes zeros over everything

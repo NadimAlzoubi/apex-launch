@@ -68,6 +68,10 @@ impl Launcher {
             self.draw_phone(ui, ink, top, body);
             return false;
         }
+        if self.page() == Page::Database {
+            self.draw_database(ui, ink, top, body);
+            return false;
+        }
         debug_assert!(self.page() == Page::Desk);
         // Taken out while it is drawn, so that everything else stays usable.
         let Some(mut desk) = self.desk.take() else { return false };
@@ -385,7 +389,8 @@ impl Launcher {
                     let hint = if let Control::Text(_, hint) = field.control { hint } else { "" };
                     let secret = matches!(field.control, Control::Secret(_));
                     let id = id.with("text");
-                    let look = Look { size: 14.0, color: self.theme.text, hint, focused, secret, id };
+                    let look =
+                        Look { size: 14.0, color: self.theme.text, hint, focused, secret, code: false, id };
                     if text_field(&mut self.text, &self.theme, ui, ink, inner, &mut desk.edits[index], &look)
                     {
                         desk.selected = index;

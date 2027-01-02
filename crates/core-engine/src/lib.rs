@@ -5,6 +5,7 @@
 //! destructive, and calls `toolbox::Task::execute` or starts programs.
 
 pub mod actions;
+pub mod before;
 pub mod browse;
 pub mod config;
 pub mod convert;
@@ -29,6 +30,7 @@ mod seal;
 pub mod snippets;
 #[cfg(feature = "tool-net-live")]
 pub mod speed;
+pub mod sqlite;
 pub mod store;
 pub mod toolbox;
 pub mod tools;

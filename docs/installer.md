@@ -56,7 +56,7 @@ menu shortcut.
 ## Without questions
 
 ```powershell
-rustydash-0.10.2-setup.exe /VERYSILENT /TASKS="startup,startmenu,path" /HOTKEY="Ctrl+Space" /CLIPBOARD=off
+rustydash-0.11.0-setup.exe /VERYSILENT /TASKS="startup,startmenu,path" /HOTKEY="Ctrl+Space" /CLIPBOARD=off
 ```
 
 `/NOSTART` does not start the program afterwards. `/HOTKEY` accepts

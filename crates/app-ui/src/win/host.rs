@@ -38,7 +38,7 @@ const WM_SET_BUTTON: u32 = WM_APP + 4;
 const HOTKEY_ID: i32 = 1;
 const TRAY_ID: u32 = 1;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// The hotkey: show, or hide when already showing.
     Toggle,
@@ -62,6 +62,10 @@ pub enum Event {
     WorkDone(u64, Result<core_engine::desk::Finished, String>),
     /// Files have their old names back, or not.
     Undone(Result<core_engine::desk::Finished, String>),
+    /// What a database answered, for the page with this number.
+    DatabaseNews(u64, crate::database::Told),
+    /// Where a file from it goes; `None` when the dialog was cancelled.
+    DatabasePlace(u64, crate::database::Goal, Option<std::path::PathBuf>),
     /// The picture of a signature, as it will look.
     #[cfg(feature = "tool-pdf")]
     SealReady(u64, Result<eframe::egui::ColorImage, String>),

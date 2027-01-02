@@ -49,6 +49,7 @@ tool-phone = [
     "tool-img2pdf",
     "tool-qr",
     "tool-scan",
+    "dep:encoding_rs",
     "dep:schannel",
     "dep:windows",
     "image/jpeg",
@@ -68,6 +69,7 @@ tool-smb = ["windows-sys/Win32_NetworkManagement_WNet"]
 
 [dependencies]
 crossbeam-channel.workspace = true
+encoding_rs = { version = "0.8", optional = true }
 globset = "0.4.22"
 ignore = "0.4.35"
 image = { version = "0.25.10", default-features = false, features = ["bmp", "png"], optional = true }
@@ -82,7 +84,7 @@ qrcodegen = { version = "1.8.0", optional = true }
 rayon = "1.12.0"
 schannel = { version = "0.1.31", optional = true }
 regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "perf", "meta", "hybrid", "dfa-onepass", "nfa-backtrack", "unicode-case", "unicode-perl"] }
-rusqlite = { version = "0.44.0", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["backup", "bundled", "hooks"] }
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
 

@@ -25,6 +25,8 @@ pub struct Config {
     pub phone_browse: bool,
     /// Only together with `phone_browse`.
     pub phone_change: bool,
+    /// Connected phones may see and control this PC.
+    pub phone_control: bool,
     pub search_history: bool,
     pub appearance: Appearance,
     pub index: IndexConfig,
@@ -129,6 +131,7 @@ impl Default for Config {
             phone_search: false,
             phone_browse: false,
             phone_change: false,
+            phone_control: false,
             download_connections: Connections::Auto,
             search_history: true,
             appearance: Appearance::default(),

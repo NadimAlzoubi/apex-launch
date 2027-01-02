@@ -11,8 +11,9 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTask
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FILEOPENDIALOGOPTIONS, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS,
-    FileOpenDialog, IFileOpenDialog, OAIF_EXEC, OPENASINFO, SHOpenWithDialog, SIGDN_FILESYSPATH,
+    FILEOPENDIALOGOPTIONS, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT,
+    FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileOpenDialog, IFileSaveDialog, OAIF_EXEC, OPENASINFO,
+    SHOpenWithDialog, SIGDN_FILESYSPATH,
 };
 use windows::core::PCWSTR;
 use windows_sys::Win32::Foundation::{ERROR_CANCELLED, ERROR_SUCCESS, GetLastError, HWND};
@@ -289,6 +290,35 @@ pub fn pick_files(owner: WindowId, many: bool, kinds: Option<(&str, &str)>) -> V
         windows::core::Result::Ok(paths)
     };
     chosen().unwrap_or_default()
+}
+
+/// Let the user name a new file. Call in the background, like [`pick_folder`].
+pub fn pick_place(owner: WindowId, name: &str, extension: &str) -> Option<PathBuf> {
+    let owner = windows::Win32::Foundation::HWND(owner as _);
+    let (name, kind, pattern) = (
+        wide(&format!("{name}.{extension}")),
+        wide(&extension.to_uppercase()),
+        wide(&format!("*.{extension}")),
+    );
+    let extension = wide(extension);
+    // SAFETY: COM is initialised on this thread; the texts outlive the dialog,
+    // and the path is copied and freed.
+    let chosen = || unsafe {
+        let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
+        dialog.SetOptions(dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT)?;
+        dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+            pszName: PCWSTR(kind.as_ptr()),
+            pszSpec: PCWSTR(pattern.as_ptr()),
+        }])?;
+        dialog.SetDefaultExtension(PCWSTR(extension.as_ptr()))?;
+        dialog.SetFileName(PCWSTR(name.as_ptr()))?;
+        dialog.Show(Some(owner))?;
+        let path = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let text = path.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(path.as_ptr().cast()));
+        windows::core::Result::Ok(text)
+    };
+    chosen().ok().flatten()
 }
 
 /// Where browsers save files.

@@ -11,11 +11,25 @@ use std::time::{Duration, Instant};
 use super::files::{self, Work};
 use super::http::{self, Request, answer, json};
 use super::tls::{Tcp, Wire};
-use super::{Asking, Order, Progress, Received, Shared, Thumbnail};
+use super::{Asking, Order, Progress, Received, Shared, Thumbnail, edit};
 use crate::desk::{free_name, free_place, mark_as_foreign, name_of, safe_name};
 use crate::toolbox::img2pdf::{self, Paper};
 
 const PAGE: &str = include_str!("page.html");
+/// How both pages give a file to the phone.
+const SAVE: (&str, &str) = ("{{save}}", include_str!("save.js"));
+/// Where files are changed.
+const EDITOR: &str = include_str!("edit/page.html");
+const EDITOR_PARTS: [(&str, &str); 8] = [
+    ("{{kit}}", include_str!("edit/kit.js")),
+    SAVE,
+    ("{{text}}", include_str!("edit/text.js")),
+    ("{{database}}", include_str!("edit/database.js")),
+    ("{{office}}", include_str!("edit/office.js")),
+    ("{{word}}", include_str!("edit/word.js")),
+    ("{{sheet}}", include_str!("edit/sheet.js")),
+    ("{{slides}}", include_str!("edit/slides.js")),
+];
 /// What everybody sees who has not shown a secret.
 const DOOR: &str = include_str!("door.html");
 const ICON: &[u8] = include_bytes!("icon.png");
@@ -70,10 +84,13 @@ impl Visit<'_> {
                 drop(session);
                 shared.open_at.lock().contains(&self.address) && shared.trust.admits(&self.secret)
             }
-            Way::Invited => session.as_ref().is_some_and(|s| is_same(&self.secret, &s.code.secret)),
-            Way::Admitted => {
-                session.as_ref().is_some_and(|s| s.passes.iter().any(|pass| is_same(&self.secret, pass)))
+            Way::Invited => {
+                session.as_ref().is_some_and(|s| !s.is_shut && is_same(&self.secret, &s.code.secret))
             }
+            Way::Admitted => session.as_ref().is_some_and(|s| {
+                (!s.is_shut || shared.host.may_control())
+                    && s.passes.iter().any(|pass| is_same(&self.secret, pass))
+            }),
         }
     }
 
@@ -247,12 +264,13 @@ fn enter(stream: &mut Wire, request: &mut Request, visit: &Visit) -> Result<Stri
     }
     let pass = super::secret()?;
     match &mut *shared.session.lock() {
-        Some(session) if is_same(&session.code.secret, &visit.secret) => session.passes.push(pass.clone()),
+        Some(session) if !session.is_shut && is_same(&session.code.secret, &visit.secret) => {
+            session.passes.push(pass.clone());
+        }
         _ => return Err(OVER.into()),
     }
     shared.host.changed();
-    let page = if shared.remote.load(Ordering::Relaxed) { "screen" } else { "" };
-    Ok(format!("{{\"path\":{}}}", json(&format!("/{pass}/{page}"))))
+    Ok(format!("{{\"path\":{}}}", json(&format!("/{pass}/"))))
 }
 
 /// Not let in. After a few times the code is closed, for the reason `why`.
@@ -305,7 +323,7 @@ fn handle(stream: &mut Wire, mut request: Request, visit: &mut Visit, mut slot: 
         return reply(stream, result);
     }
     // Without a secret, or with an old one in the address of a page.
-    let is_page = secret == "hello" || matches!(route.as_deref(), None | Some("" | "screen"));
+    let is_page = secret == "hello" || matches!(route.as_deref(), None | Some("" | "screen" | "edit"));
     let Some(route) = route.filter(|_| visit.is_allowed()) else {
         return if is_page {
             show_door(stream, &request, visit.shared)
@@ -324,7 +342,13 @@ fn handle(stream: &mut Wire, mut request: Request, visit: &mut Visit, mut slot: 
         ("GET", "live") => return show_screen(stream, request, visit),
         ("GET", "" | "screen") => {
             let page = if route.is_empty() { PAGE } else { crate::remote::PAGE };
-            return answer(stream, "200 OK", HTML, in_language(page, shared).as_bytes());
+            let page = in_language(page, shared).replace(SAVE.0, SAVE.1);
+            return answer(stream, "200 OK", HTML, page.as_bytes());
+        }
+        ("GET", "edit") => {
+            let page =
+                EDITOR_PARTS.iter().fold(EDITOR.to_owned(), |page, (mark, part)| page.replace(mark, part));
+            return answer(stream, "200 OK", HTML, in_language(&page, shared).as_bytes());
         }
         ("GET", "icon.png") => return answer(stream, "200 OK", "image/png", ICON),
         ("GET", "state") => Ok(state(visit)),
@@ -361,6 +385,25 @@ fn handle(stream: &mut Wire, mut request: Request, visit: &mut Visit, mut slot: 
                     return answer(stream, "200 OK", "text/vtt; charset=utf-8", text.as_bytes());
                 }
                 "words" => files::text(&path),
+                "facts" => edit::facts(&path, shared),
+                "plain" => edit::text(&path, shared),
+                "tables" => edit::tables(&path, shared),
+                "rows" => edit::page(&request, &path, shared),
+                "value" => edit::value(&request, &path, shared),
+                "bytes" => match edit::bytes(&request, &path, shared) {
+                    Ok((kind, data)) => {
+                        return answer(stream, "200 OK", kind.unwrap_or("application/octet-stream"), &data);
+                    }
+                    Err(why) => Err(why),
+                },
+                "export" => match edit::export(&request, &path, shared) {
+                    Ok(place) => {
+                        send_file(stream, &request, Some(place.clone()), None, visit);
+                        let _ = place.parent().map(std::fs::remove_dir_all);
+                        return;
+                    }
+                    Err(why) => Err(why),
+                },
                 "subtitles" => files::subtitles(&path, shared),
                 "pages" => pages(&path, shared),
                 "page" => match page(route, &request, &path, shared) {
@@ -370,6 +413,8 @@ fn handle(stream: &mut Wire, mut request: Request, visit: &mut Visit, mut slot: 
                 _ => return answer(stream, "404 Not Found", "text/plain", b""),
             }
         }
+        ("POST", route) if route.contains('/') => change(stream, route, &mut request, visit),
+        ("POST", "new") => edit::create(&request, shared),
         ("POST", "trust") => trust(stream, &request, visit),
         ("POST", "download") => done(order_download(stream, &mut request, visit)),
         ("POST", "file") => done(receive_file(stream, &mut request, visit)),
@@ -392,6 +437,23 @@ fn reply(stream: &mut Wire, result: Result<String, String>) {
     match result {
         Ok(text) => answer(stream, "200 OK", "application/json", text.as_bytes()),
         Err(why) => answer(stream, "400 Bad Request", "text/plain; charset=utf-8", why.as_bytes()),
+    }
+}
+
+/// `save/12`: something that is done to one file, with what belongs to it.
+fn change(stream: &mut Wire, route: &str, request: &mut Request, visit: &Visit) -> Result<String, String> {
+    let shared = visit.shared;
+    let what = route.split('/').next().unwrap_or_default();
+    let path = files::by_number(shared, number_in(route)).ok_or("It does not exist any more")?;
+    let is_text = what == "write";
+    let is_whole = is_text || what == "save";
+    let most = if is_whole { edit::room_for(request, &path, shared, is_text)? } else { edit::LONGEST_CHANGE };
+    let mut data = Vec::new();
+    body(stream, request, most, &mut data, visit)?;
+    if is_whole {
+        edit::save(request, &path, data, shared, is_text)
+    } else {
+        edit::change(what, request, &path, data, shared)
     }
 }
 
@@ -629,14 +691,14 @@ fn order_download(stream: &mut Wire, request: &mut Request, visit: &Visit) -> Re
 
 fn show_screen(stream: &mut Wire, request: Request, visit: &Visit) {
     let shared = visit.shared;
-    let Some(key) = request.key.filter(|_| shared.remote.load(Ordering::Relaxed)) else {
+    let Some(key) = request.key.filter(|_| shared.host.may_control()) else {
         return answer(stream, "403 Forbidden", "text/plain", b"");
     };
     let number = shared.viewer.fetch_add(1, Ordering::Relaxed) + 1;
     let is_latest = || shared.viewer.load(Ordering::Relaxed) == number;
     shared.is_watched.store(true, Ordering::Relaxed);
     shared.host.changed();
-    let goes_on = || is_latest() && shared.remote.load(Ordering::Relaxed) && visit.is_allowed();
+    let goes_on = || is_latest() && shared.host.may_control() && visit.is_allowed();
     crate::remote::serve(stream, &key, request.body, &goes_on, &|| visit.touch());
     if is_latest() {
         shared.is_watched.store(false, Ordering::Relaxed);
@@ -657,7 +719,7 @@ fn state(visit: &Visit) -> String {
         "{{\"pc\":{},\"files\":[{files}],\"text\":{},\"screen\":{},\"search\":{},\"browse\":{},\"change\":{},\"downloads\":{},\"trust\":{}}}",
         json(&pc),
         json(&shared.text.lock()),
-        shared.remote.load(Ordering::Relaxed),
+        shared.host.may_control(),
         shared.host.may_search(),
         shared.host.may_browse(),
         shared.host.may_browse() && shared.host.may_change(),

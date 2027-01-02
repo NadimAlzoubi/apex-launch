@@ -14,6 +14,7 @@ struct Program {
     may_search: Arc<AtomicBool>,
     may_browse: Arc<AtomicBool>,
     may_change: Arc<AtomicBool>,
+    may_control: Arc<AtomicBool>,
     places: Vec<(&'static str, PathBuf)>,
     orders: Arc<Mutex<Vec<Order>>>,
 }
@@ -29,6 +30,10 @@ impl Host for Program {
 
     fn may_change(&self) -> bool {
         self.may_change.load(Ordering::Relaxed)
+    }
+
+    fn may_control(&self) -> bool {
+        self.may_control.load(Ordering::Relaxed)
     }
 
     fn places(&self) -> Vec<(&'static str, PathBuf)> {
@@ -196,7 +201,7 @@ fn nothing_without_the_secret() {
     assert!(page.contains("lang=\"en\"") && page.as_bytes() != door);
     // Behind the #, where browsers keep it to themselves.
     assert!(phone.is_connected() && code.url.ends_with(&format!("/#{}", code.secret)));
-    phone.close();
+    phone.leave();
     assert!(
         phone.code().is_none()
             && ask_at(code.place, &format!("GET /{pass}/state HTTP/1.1\r\n\r\n"), b"")
@@ -249,8 +254,6 @@ fn the_code_alone_needs_the_password() {
     assert!(knock(&phone, &"x".repeat(1000)).1.contains("Too large") && phone.asking().is_none());
     let (head, answer) = knock(&phone, "سر طويل 1");
     assert!(head.contains("200") && is_in(&phone, &answer), "{answer}");
-    phone.set_remote(true);
-    assert!(knock(&phone, "سر طويل 1").1.contains("/screen\""));
 
     // Guessing ends the code, and with it everything that came in by it.
     for _ in 0..2 {
@@ -361,11 +364,12 @@ fn a_scan_becomes_a_pdf() {
 #[test]
 fn the_screen_is_shown_only_when_allowed() {
     let dir = tempfile::tempdir().unwrap();
-    let phone = start(dir.path());
+    let may_control = Arc::new(AtomicBool::new(false));
+    let program = Program { may_control: may_control.clone(), ..Program::default() };
+    let phone = start_with(dir.path(), Box::new(program));
     let ask_live = "GET /{t}/live HTTP/1.1\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
     assert!(ask(&phone, ask_live, b"").0.contains("403") && !phone.is_watched());
-    phone.set_remote(true);
-    assert!(phone.is_remote());
+    may_control.store(true, Ordering::Relaxed);
     assert!(ask(&phone, "GET /{t}/screen HTTP/1.1\r\n\r\n", b"").0.contains("200"));
     let connect = || {
         let mut stream = connect(&phone);
@@ -383,12 +387,37 @@ fn the_screen_is_shown_only_when_allowed() {
     let mut rest = Vec::new();
     let _ = first.read_to_end(&mut rest);
     assert!(phone.is_watched());
-    phone.set_remote(false);
+    // Leaving the page on this PC changes nothing for it, but the code is over.
+    let place = phone.code().unwrap();
+    phone.leave();
+    assert!(phone.code().is_none() && phone.is_watched());
+    let knocking = format!("GET /{}/door HTTP/1.1\r\n\r\n", place.secret);
+    assert!(ask_at(place.place, &knocking, b"").unwrap().0.contains("404"));
+    // The page again: another code, and who was in is still in.
+    phone.open(Ipv4Addr::LOCALHOST).unwrap();
+    assert!(phone.is_watched() && phone.code().unwrap().place == place.place);
+    assert!(phone.code().unwrap().secret != place.secret && need(&phone).contains("\"yes\""));
+    phone.leave();
+    may_control.store(false, Ordering::Relaxed);
     let _ = second.read_to_end(&mut rest);
     let begun = std::time::Instant::now();
     while phone.is_watched() {
         assert!(begun.elapsed() < Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn pages_fetch_what_the_phone_keeps() {
+    // Browsers refuse the certificate for links with "download", whatever was
+    // answered to their warning. Only what the page has fetched may use one.
+    let dir = tempfile::tempdir().unwrap();
+    let phone = start(dir.path());
+    for path in ["", "edit"] {
+        let page = ask(&phone, &format!("GET /{{t}}/{path} HTTP/1.1\r\n\r\n"), b"").1;
+        let page = String::from_utf8(page).unwrap();
+        assert!(page.contains("async function download(href,name)") && !page.contains("{{"), "{path}");
+        assert_eq!(page.matches("setAttribute(\"download\"").count(), 1, "{path}");
     }
 }
 
@@ -744,7 +773,7 @@ fn nobody_is_trusted_without_an_answer_at_the_pc() {
     assert!(answer.contains("Not allowed"), "{answer}");
     phone.shared.is_watched.store(false, Ordering::Relaxed);
     let _stream = send();
-    phone.close();
+    phone.leave();
     wait_until(|| phone.asking().is_none());
     assert!(phone.trust().phones().is_empty());
 }
@@ -887,7 +916,7 @@ fn a_trusted_phone_comes_back() {
     // Also without a page on the PC, and each door has its own secrets.
     let code = phone.code().unwrap();
     assert!(state(place, &secret) && !state(place, &pass(&phone)) && !state(code.place, &secret));
-    phone.close();
+    phone.leave();
     assert!(state(place, &secret) && state(place, &other));
 
     phone.distrust(&phone.trust().phones()[0]).unwrap();
@@ -925,7 +954,7 @@ fn a_code_is_for_one_address() {
     // One for an address that this PC does not have any more ends as well.
     phone.open(Ipv4Addr::new(192, 0, 2, 7)).unwrap();
     let port = phone.code().unwrap().place.port();
-    phone.close();
+    phone.leave();
     let begun = Instant::now();
     while std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).is_err() {
         assert!(begun.elapsed() < Duration::from_secs(10), "still listening");
@@ -971,4 +1000,136 @@ fn unreadable_files_trust_nobody() {
     for (address, network) in network::current() {
         assert!(!address.is_unspecified() && !network.id.is_empty());
     }
+}
+
+/// A part of an answer, up to the next quotation mark.
+fn part(answer: &str, name: &str) -> String {
+    let (_, rest) =
+        answer.split_once(&format!("\"{name}\":\"")).unwrap_or_else(|| panic!("{name}: {answer}"));
+    rest.split('"').next().unwrap().into()
+}
+
+/// The answer to something that is sent.
+fn tell(phone: &Phone, target: &str, body: &[u8]) -> (String, String) {
+    let request = format!("POST /{{t}}/{target} HTTP/1.1\r\nContent-Length: {}\r\n\r\n", body.len());
+    let (head, body) = ask(phone, &request, body);
+    (head, String::from_utf8(body).unwrap())
+}
+
+#[test]
+fn texts_are_edited_on_the_phone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (phone, may_change, root) = open_to_all(dir.path());
+    let file = root.join("old.txt");
+    std::fs::write(&file, b"one\r\n\xE3\xD1\xCD\xC8\xC7\r\n").unwrap();
+    std::fs::write(root.join("film.db"), [0, 1, 2, 3].repeat(99)).unwrap();
+    std::fs::write(root.join("a.docx"), "PK").unwrap();
+    let list = || get(&phone, &path_in("folder?path=", &root)).1;
+    let id = id_of(&list(), "old.txt");
+    for (name, view) in [("old.txt", "edit"), ("run.bat", "edit"), ("film.db", "data"), ("a.docx", "word")] {
+        let list = list();
+        let item = list.split("},{").find(|i| i.contains(&format!("\"{name}\""))).unwrap();
+        assert!(item.contains(&format!("\"view\":\"{view}\"")), "{item}");
+    }
+    let page = get(&phone, "edit").1;
+    assert!(page.contains("begin();") && !page.contains("{{"), "a part of the page is missing");
+
+    let (_, text) = get(&phone, &format!("plain/{id}"));
+    assert!(text.contains("one\\u000d\\u000aمرحبا") && text.contains("windows-1256"), "{text}");
+    assert!(text.contains("\"change\":true"), "{text}");
+    let seen = part(&text, "version");
+    let save = |more: &str, body: &str| tell(&phone, &format!("write/{id}?{more}"), body.as_bytes());
+
+    // A copy is a file of its own and needs no version.
+    let (_, copy) = save("copy=1", "copy\n");
+    assert_eq!(part(&copy, "name"), "old (2).txt");
+    assert_eq!(std::fs::read(root.join("old (2).txt")).unwrap(), b"copy\r\n");
+
+    std::fs::write(&file, "somebody else").unwrap();
+    let (head, why) = save(&format!("version={seen}"), "mine");
+    assert!(head.contains("400") && why.contains("changed on the computer"), "{why}");
+    assert!(save("", "mine").0.contains("400"));
+    assert_eq!(std::fs::read(&file).unwrap(), b"somebody else");
+    let (_, saved) = save("version=any", "مرحبا 😀");
+    assert_eq!(std::fs::read(&file).unwrap(), "مرحبا 😀".as_bytes());
+    assert_eq!(part(&saved, "version"), part(&get(&phone, &format!("facts/{id}")).1, "version"));
+
+    // Neither text instead of an Office file nor bytes instead of text.
+    let word = id_of(&list(), "a.docx");
+    assert!(tell(&phone, &format!("save/{word}?version=any"), b"text").0.contains("400"));
+    assert!(tell(&phone, &format!("save/{id}?version=any"), b"PK\x03\x04").0.contains("400"));
+    assert!(get(&phone, &format!("plain/{}", id_of(&list(), "film.db"))).0.contains("400"));
+
+    let (_, new) = tell(&phone, &path_in("new?name=..%5Cnew.txt&to=", &root), b"");
+    assert!(root.join(part(&new, "name")).is_file(), "{new}");
+    let again = path_in(&format!("new?name={}&to=", part(&new, "name")), &root);
+    assert!(tell(&phone, &again, b"").0.contains("400"));
+    let windows = PathBuf::from(std::env::var("SystemRoot").unwrap());
+    assert!(tell(&phone, &path_in("new?name=x.txt&to=", &windows), b"").0.contains("400"));
+    let ini = id_of(&get(&phone, &path_in("folder?path=", &windows)).1, "win.ini");
+    assert!(get(&phone, &format!("plain/{ini}")).1.contains("\"change\":false"));
+    assert!(tell(&phone, &format!("write/{ini}?version=any"), b"x").0.contains("400"));
+
+    may_change.store(false, Ordering::Relaxed);
+    assert!(get(&phone, &format!("plain/{id}")).1.contains("\"change\":false"));
+    assert!(save("version=any", "x").0.contains("400") && save("copy=1", "x").0.contains("400"));
+    assert!(tell(&phone, &path_in("new?name=y.txt&to=", &root), b"").0.contains("400"));
+    assert!(!root.join("old (3).txt").exists() && !root.join("y.txt").exists());
+}
+
+#[test]
+fn databases_are_read_and_changed_from_the_phone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (phone, may_change, root) = open_to_all(dir.path());
+    let file = root.join("shop.db");
+    let db = rusqlite::Connection::open(&file).unwrap();
+    db.execute_batch(
+        "CREATE TABLE goods(id INTEGER PRIMARY KEY, name TEXT, photo BLOB);
+         INSERT INTO goods VALUES(1,'قلم',x'89504E47'),(2,'Book',NULL),(3,'a&b',NULL);",
+    )
+    .unwrap();
+    let count = || db.query_row("SELECT count(*) FROM goods", [], |r| r.get::<_, i64>(0)).unwrap();
+    let id = id_of(&get(&phone, &path_in("folder?path=", &root)).1, "shop.db");
+
+    let (_, tables) = get(&phone, &format!("tables/{id}"));
+    assert!(tables.contains("\"change\":true") && tables.contains("\"rows\":3"), "{tables}");
+    let (_, rows) = get(&phone, &format!("rows/{id}?table=goods&by=0&down=1"));
+    assert!(rows.starts_with("{\"total\":3,\"rows\":[[\"i3\",[{\"n\":\"3\"},\"a&b\",null]]"), "{rows}");
+    assert!(get(&phone, &format!("rows/{id}?table=goods&q=book")).1.contains("\"total\":1"));
+    let (head, photo) = get_bytes(&phone, &format!("bytes/{id}?table=goods&key=i1&column=2"));
+    assert!(head.contains("image/png") && photo == b"\x89PNG", "{head}");
+    let (head, csv) = get(&phone, &format!("export/{id}?format=csv&table=goods"));
+    assert!(head.contains("goods.csv") && csv.contains("1,قلم,"), "{head} {csv}");
+
+    let (_, kept) = tell(&phone, &format!("set/{id}?table=goods&key=i2&column=1"), "كتاب".as_bytes());
+    assert!(kept.contains("kept"), "{kept}");
+    assert!(tell(&phone, &format!("insert/{id}?table=goods"), b"1=x%26y%3D1&2").0.contains("200"));
+    let name = |id: i64| {
+        db.query_row("SELECT name FROM goods WHERE id=?1", [id], |r| r.get::<_, String>(0)).unwrap()
+    };
+    assert!(name(2) == "كتاب" && name(4) == "x&y=1");
+    assert!(tell(&phone, &format!("erase/{id}?table=goods"), b"i4\ni3").0.contains("200"));
+    assert_eq!(count(), 2);
+    assert!(tell(&phone, &format!("run/{id}"), b"SELECT 1+1 AS two").1.contains("\"two\""));
+
+    // No statement reaches another file.
+    let other = root.join("other.db");
+    for sql in ["ATTACH '{}' AS x; CREATE TABLE x.t(a)", "VACUUM INTO '{}'"] {
+        let sql = sql.replace("{}", &other.to_string_lossy());
+        assert!(tell(&phone, &format!("run/{id}"), sql.as_bytes()).0.contains("400"), "{sql}");
+    }
+    assert!(!other.exists());
+
+    may_change.store(false, Ordering::Relaxed);
+    assert!(get(&phone, &format!("tables/{id}")).1.contains("\"change\":false"));
+    for target in [format!("run/{id}"), format!("erase/{id}?table=goods")] {
+        let body: &[u8] = if target.starts_with("run") { b"DELETE FROM goods" } else { b"i1" };
+        assert!(tell(&phone, &target, body).0.contains("400"), "{target}");
+    }
+    assert!(tell(&phone, &format!("run/{id}"), b"SELECT 1").0.contains("200"));
+    assert_eq!(count(), 2);
+}
+
+fn get_bytes(phone: &Phone, target: &str) -> (String, Vec<u8>) {
+    ask(phone, &format!("GET /{{t}}/{target} HTTP/1.1\r\n\r\n"), b"")
 }

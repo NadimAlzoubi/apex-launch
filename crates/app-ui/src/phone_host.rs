@@ -42,6 +42,7 @@ pub struct Permits {
     pub search: AtomicBool,
     pub browse: AtomicBool,
     pub change: AtomicBool,
+    pub control: AtomicBool,
 }
 
 impl Permits {
@@ -49,6 +50,7 @@ impl Permits {
         self.search.store(config.phone_search, Ordering::Relaxed);
         self.browse.store(config.phone_browse, Ordering::Relaxed);
         self.change.store(config.phone_change, Ordering::Relaxed);
+        self.control.store(config.phone_control, Ordering::Relaxed);
     }
 }
 
@@ -170,6 +172,10 @@ impl Host for Program {
 
     fn may_change(&self) -> bool {
         self.shared.phone.change.load(Ordering::Relaxed)
+    }
+
+    fn may_control(&self) -> bool {
+        self.shared.phone.control.load(Ordering::Relaxed)
     }
 
     fn find(&self, text: &str, most: usize) -> Vec<PathBuf> {

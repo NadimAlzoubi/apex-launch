@@ -263,6 +263,11 @@ impl FolderTab {
         self.save();
     }
 
+    pub fn forget_all(&mut self) {
+        self.recent = Some(Vec::new());
+        self.save();
+    }
+
     fn save(&self) {
         let text = self.recent.as_deref().unwrap_or_default().join("\n");
         if let Err(e) = std::fs::write(&self.recent_file, text) {
@@ -621,6 +626,8 @@ mod tests {
         assert_eq!(tab().recent(), [r"c:\ONE", r"C:\two"]);
         first.forget(r"C:\two");
         assert_eq!(tab().recent(), [r"c:\ONE"]);
+        first.forget_all();
+        assert!(first.recent().is_empty() && tab().recent().is_empty());
         std::fs::remove_file(&file).unwrap();
 
         first.apply(Setting::What(What::Folders), "");

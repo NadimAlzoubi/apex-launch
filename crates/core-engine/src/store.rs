@@ -375,6 +375,11 @@ impl Store {
         Ok(())
     }
 
+    pub fn clear_use(&self) -> Result<()> {
+        self.db.execute("DELETE FROM usage", [])?;
+        self.db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+    }
+
     /// Most recently opened targets, newest first.
     pub fn recent(&self, limit: usize) -> Result<Vec<String>> {
         self.db
@@ -487,6 +492,8 @@ mod tests {
         assert_eq!((boosts["a"], boosts["b"]), (33, 60));
         store.forget_use("a").unwrap();
         assert_eq!(store.recent(5).unwrap(), ["b"]);
+        store.clear_use().unwrap();
+        assert!(store.recent(5).unwrap().is_empty() && store.boosts().unwrap().is_empty());
     }
 
     #[test]

@@ -31,10 +31,14 @@ pub enum Choice {
     PdfTools,
     #[cfg(feature = "tool-phone")]
     SendToPhone,
+    /// Look into this database.
+    Database,
     Pin,
     SaveAsSnippet,
     CloseWindow,
     Remove,
+    /// The whole list that this entry is in.
+    RemoveAll,
     /// Search in this folder, in the "In folder" tab.
     SearchHere,
     /// A filter of that tab.
@@ -127,6 +131,9 @@ impl Menu {
                     }
                     _ => {}
                 }
+                if !is_app && !is_folder && core_engine::sqlite::has_name(&hit.name) {
+                    add(Choice::Database, "Open the database here", "");
+                }
                 #[cfg(feature = "tool-phone")]
                 if !is_app && !is_folder {
                     add(Choice::SendToPhone, "Send to phone", "");
@@ -145,6 +152,7 @@ impl Menu {
                 add(Choice::CopyName, "Copy name", if is_app { "Ctrl C" } else { "" });
                 if recent {
                     add(Choice::Remove, "Remove from recent", "Shift Del");
+                    add(Choice::RemoveAll, "Remove all from recent", "");
                 }
             }
             Item::Window(_) => {

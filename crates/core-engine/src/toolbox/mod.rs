@@ -147,20 +147,19 @@ pub static SPECS: &[Spec] = &[
     #[cfg(feature = "tool-phone")]
     spec(
         "phone",
-        &["send", "receive", "هاتف", "جوال", "ارسال", "إرسال"],
+        &["send", "receive", "remote", "screen", "هاتف", "جوال", "ارسال", "إرسال", "شاشة", "الشاشة", "تحكم"],
         "phone",
-        "Send files to a phone and back, or scan with it",
+        "Files of this PC on a phone and back, its screen, and scanning",
         "QR",
         || Box::new(desk::phone),
     ),
-    #[cfg(feature = "tool-phone")]
     spec(
-        "remote",
-        &["screen", "شاشة", "الشاشة", "تحكم"],
-        "remote",
-        "See and control this PC from a phone",
-        "SCR",
-        || Box::new(desk::remote),
+        "sqlite",
+        &["db", "قاعدة"],
+        r"sqlite D:\data.db",
+        "Open, search, change and export SQLite databases",
+        "DB",
+        || Box::new(desk::sqlite),
     ),
     spec("port", &["منفذ"], "port 8080", "Which program uses a port", "PORT", || Box::new(network::port)),
     spec(
@@ -336,9 +335,8 @@ pub enum Effect {
     /// Open the page that connects a phone, offering these files.
     #[cfg(feature = "tool-phone")]
     Phone(Vec<PathBuf>),
-    /// The same, and the phone may see and control this PC.
-    #[cfg(feature = "tool-phone")]
-    Remote,
+    /// Open the page for databases, with this one.
+    Database(Option<PathBuf>),
     /// Open the page with the speed of the network.
     #[cfg(feature = "tool-net-live")]
     Speed,

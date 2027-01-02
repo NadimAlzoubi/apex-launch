@@ -1,9 +1,9 @@
-//! `pdf`, `get`, `rename`, `phone`, `remote` and `speed`: the ways to the pages of their own.
+//! `pdf`, `get`, `rename`, `phone`, `sqlite` and `speed`: the ways to the pages of their own.
 
 use std::path::PathBuf;
 
 use super::{Ask, Effect, Output, Row};
-use crate::desk::Job;
+use crate::desk::{Job, name_of};
 
 /// A file or folder typed after the name.
 fn typed(ask: &Ask) -> Vec<PathBuf> {
@@ -71,17 +71,32 @@ pub fn rename(ask: &Ask) -> Output {
 #[cfg(feature = "tool-phone")]
 pub fn phone(ask: &Ask) -> Output {
     Output::one(
-        Row::new("Connect a phone", "Send and receive files, scan paper, share text")
+        Row::new("Connect a phone", "Files, the screen of this PC, scans and text")
             .enter("Open", Effect::Phone(typed(ask))),
     )
 }
 
-#[cfg(feature = "tool-phone")]
-pub fn remote(_: &Ask) -> Output {
-    Output::one(
-        Row::new("This PC on the phone", "See any window there, tap, scroll and type")
-            .enter("Open", Effect::Remote),
-    )
+pub fn sqlite(ask: &Ask) -> Output {
+    let choose = Row::new("Choose a database", "Files such as .db, .sqlite and .sqlite3")
+        .enter("Open", Effect::Database(None));
+    if ask.query.is_empty() {
+        return Output::one(choose);
+    }
+    let is_typed = ask.path().is_some();
+    let files = ask.files().into_iter().map(PathBuf::from);
+    // By name while searching; whoever types a path knows what it is.
+    let files = files.filter(|f| f.is_file() && (is_typed || crate::sqlite::has_name(&name_of(f))));
+    let rows: Vec<Row> = files
+        .take(20)
+        .map(|file| {
+            let folder = file.parent().unwrap_or(&file).to_string_lossy().into_owned();
+            Row::new(name_of(&file), folder).enter("Open", Effect::Database(Some(file)))
+        })
+        .collect();
+    if rows.is_empty() {
+        return Output { hint: true, ..Output::rows(vec![choose]) };
+    }
+    Output::rows(rows)
 }
 
 #[cfg(feature = "tool-net-live")]

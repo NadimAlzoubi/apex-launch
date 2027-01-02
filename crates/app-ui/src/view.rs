@@ -225,7 +225,7 @@ impl Launcher {
         let edit = if is_path { &mut self.folder.path } else { &mut self.edit };
         let color = if is_path && !focused { self.theme.muted } else { self.theme.text };
         let id = ui.scope_id().with(("field", is_path));
-        let look = Look { size, color, hint, focused, secret: false, id };
+        let look = Look { size, color, hint, focused, secret: false, code: false, id };
         text_field(&mut self.text, &self.theme, ui, ink, field, edit, &look)
     }
 
@@ -381,6 +381,7 @@ impl Launcher {
         };
         ink.fill(row_rect(highlight).shrink2(vec2(0.0, 1.0)), 9, self.theme.selected);
 
+        let mut clears = false;
         for (top, title) in headers {
             let at = pos2(rect.left() + theme::PADDING, rect.top() + top - scroll + 18.0);
             let style = Style::new(11.5, self.theme.faint).font(Font::Semibold);
@@ -388,6 +389,22 @@ impl Launcher {
             let space = rect.width() - 2.0 * theme::PADDING;
             let space = if corrected.is_some() { space * 0.5 } else { space };
             let used = self.text.write(&ink, at, Side::Start, &tr(title), style, space, None);
+            if matches!(title, "Recent" | "Recent folders") {
+                let style = Style::new(12.0, self.theme.muted);
+                let label = tr("Remove all");
+                let width = self.text.width(&ink.painter, &label, style, 200.0) + 16.0;
+                let end = pos2(rect.right() - theme::PADDING + 4.0, at.y);
+                let chip = Rect::from_min_max(pos2(end.x - width, end.y - 11.0), pos2(end.x, end.y + 11.0));
+                let shown = chip.intersect(rect);
+                if shown.height() > 0.0 {
+                    let hit = ink.interact(ui, shown, ui.scope_id().with(("clear", title)), Sense::click());
+                    if hit.hovered() {
+                        ink.fill(chip, 7, self.theme.key_fill);
+                    }
+                    self.text.write(&ink, chip.center(), Side::Middle, &label, style, 200.0, None);
+                    clears |= hit.clicked();
+                }
+            }
             if let Some(corrected) = corrected {
                 let note = format!("Showing results for “{corrected}”");
                 let style = Style::new(11.5, self.theme.accent);
@@ -429,7 +446,9 @@ impl Launcher {
             draw_picture(&ink.painter, ink.rect(place), picture);
         }
         draw_scrollbar(&ink, rect, scroll, content, self.theme.key_border);
-        if clicked {
+        if clears {
+            self.ask_to_clear_recent();
+        } else if clicked {
             self.run_selected(ui.ctx(), Mode::Open);
         } else if menu {
             self.open_menu();
@@ -793,6 +812,8 @@ pub(crate) struct Look<'a> {
     pub focused: bool,
     /// Show dots instead of letters.
     pub secret: bool,
+    /// Statements: letters of one width, and always from the left.
+    pub code: bool,
     pub id: egui::Id,
 }
 
@@ -811,7 +832,8 @@ pub(crate) fn text_field(
     let painter = &ink.painter;
     let middle = field.center().y;
     let (size, focused) = (look.size, look.focused);
-    let style = Style::new(size, look.color);
+    let font = if look.code { Font::Mono } else { Font::Regular };
+    let style = Style::new(size, look.color).font(font);
     if edit.text().is_empty() {
         // Same path as typed text, so both share a baseline.
         let style = Style::new(size, theme.faint);
@@ -825,7 +847,7 @@ pub(crate) fn text_field(
     let clipped = painter.with_clip_rect(field.intersect(painter.clip_rect()));
     let line = text.line(&clipped, shown.text(), style, f32::INFINITY, None);
     // Right-to-left input sits at the right edge, as in any Arabic field.
-    let at_right = line.rtl || ink.is_mirrored();
+    let at_right = !look.code && (line.rtl || ink.is_mirrored());
     let mut left = if at_right { field.right() - 2.0 - line.width } else { field.left() + 1.0 };
     let caret = line.caret(cursor);
     if focused {

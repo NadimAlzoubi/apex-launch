@@ -195,7 +195,7 @@ phone into a file manager for this PC:
 | Switch | What the phone can do |
 | --- | --- |
 | *Show all drives and folders on the phone* | Open every drive and folder that you can open, and copy files from there |
-| *Change files from the phone* | Also copy, move, rename, delete, add folders, upload into any folder, and open files on the PC |
+| *Change files from the phone* | Also [edit files](#editing-files-on-the-phone), copy, move, rename, delete, add folders, upload into any folder, and open files on the PC |
 
 - **Start**: drives with their free space, your folders, folders you pinned, and
   the newest pictures and films, large files and the last 7 days.
@@ -228,6 +228,29 @@ Some things are closed to every phone, whatever you switch on:
 Every phone that was let in, or is trusted, can do all of this. Turn the switches off
 when you do not need them.
 
+### Editing files on the phone
+
+With *Change files from the phone* switched on, a file opens in an editor made for
+its kind. Without it, the same files can be read.
+
+| File | On the phone |
+| --- | --- |
+| Text and code | Colours, line numbers, find and replace, undo. The encoding and the line ends stay as they were. Markdown also as a page. Up to 4 MB |
+| Word (`.docx`) | The document with its formatting, tables and pictures. Change text, bold, lists, alignment and more |
+| Excel (`.xlsx`) | All sheets with their formats. Change cells and formulas; what depends on them is calculated again |
+| PowerPoint (`.pptx`) | The slides as they look. Change the text in shapes and tables |
+| SQLite (`.db`, `.sqlite`) | The [database page](#sqlite-databases), for the phone |
+
+- The previous version goes to the Recycle Bin with the first change. If the file
+  was changed on the PC in the meantime, you are asked before anything is saved.
+- Only what you changed is written into an Office file. Everything else in it stays
+  as it was, also what the phone does not show.
+- Not possible on the phone: headers, footers, comments and text boxes in Word;
+  inserting rows or columns between others, and charts, in Excel; adding or removing
+  slides in PowerPoint. Formulas it does not know are calculated by Excel when the
+  file is opened there.
+- Old Office files (`.doc`, `.xls`, `.ppt`) cannot be edited.
+
 ### Trusted phones
 
 Switch on *Trusted phones in “your Wi-Fi”* on the same page, scan the code once,
@@ -251,9 +274,10 @@ RustyDash runs in the background.
 
 ### This PC on the phone
 
-`remote` shows the same kind of QR code, but the page it opens shows this PC
-live: the whole screen, or one window chosen from a list. The switch on the
-`phone` page does the same. The phone can then control the PC:
+Switch on *See and control this PC from the phone* on the `phone` page, and the page
+on the phone gets a tab *Screen*. It shows this PC live: the whole screen, or one
+window chosen from a list. The switch stays on until you turn it off. The phone can
+then control the PC:
 
 | On the phone | On the PC |
 | --- | --- |
@@ -268,13 +292,27 @@ phone's keyboard in any language, a panel of keys (`Ctrl`, `Alt`, `Win`,
 arrows, `F1` to `F12`, volume and playback), a way to copy the selection to the
 phone, and buttons that minimise, resize and close windows.
 
-- The phone needs the password or your *Allow*, as above. Leaving the page in
-  RustyDash, or turning the switch off, ends it at once. One phone at a time.
+- The phone needs the password or your *Allow*, as above. A phone that is connected
+  stays connected when you leave the page in RustyDash, until it is away for 15
+  minutes. Turning the switch off ends it at once. One phone at a time.
 - Windows of programs that run as administrator can be seen but not controlled.
   The administrator prompt and the lock screen are not shown.
 - A minimised window has no picture until it is opened again. Protected films
   are black. There is no sound, and it is not made for games.
 - The PC does not go to sleep while the phone shows it.
+
+### SQLite databases
+
+`sqlite D:\shop.db` opens a database on its own page. Type a part of its name to
+search for it, or nothing to choose the file.
+
+- Tables and views with their rows. Search in them, and sort by a column.
+- Change a value, add a row, or delete one. Columns that are required are marked.
+- Run SQL statements. Several together either all work or change nothing.
+- Save a table as CSV, JSON or SQL, or the whole database as SQL. Values such as
+  pictures can be saved as files.
+- The database as it was goes to the Recycle Bin before the first change. On a drive
+  without one, the message after saving says that there is no copy.
 
 ### Tools
 
@@ -287,8 +325,8 @@ shows its administrator prompt only for changes that need it.
 | `pdf` | [PDF tools](#pdf-tools) | `tool-pdf` |
 | `get https://…` (`download`) | [Download a file](#downloads) over several connections | `tool-download` |
 | `rename` | [Rename many files](#renaming-many-files) | |
-| `phone` (`send`, `receive`) | [Exchange with a phone](#phone) | `tool-phone` |
-| `remote` (`screen`) | [This PC on the phone](#this-pc-on-the-phone), with control | `tool-phone` |
+| `phone` (`send`, `receive`, `remote`) | [Exchange with a phone](#phone), [edit files](#editing-files-on-the-phone) there, and [control this PC](#this-pc-on-the-phone) | `tool-phone` |
+| `sqlite D:\shop.db` (`db`) | [Look into a database](#sqlite-databases), change and export it | |
 | `port 8080` | The program using a port. `Enter` copies its PID, `Tab` offers to end it | |
 | `diag chrome`, `diag 1234` | One running program on one page: its folder, rights, services, ports, what started it and what it started. `Tab` ends it, alone or with what it started. Also under `Tab` in `port`, `lock`, `net` and `svc` | |
 | `ip` | Addresses, adapters, gateway, DNS. `Enter` copies | |

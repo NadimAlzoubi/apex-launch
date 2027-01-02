@@ -165,7 +165,7 @@ html[dir=rtl] .name,html[dir=rtl] .path{text-align:right}html[dir=ltr] .name,htm
 </style>
 </head>
 <body>
-<header><h1 id="pc">RustyDash</h1><span id="link" role="status"></span><a id="screen" class="sq" href="screen" hidden></a></header>
+<header><h1 id="pc">RustyDash</h1><span id="link" role="status"></span></header>
 <div id="ask" class="card" hidden>
 <p data-t="askTrust"></p>
 <input id="myName" type="text" maxlength="40" autocomplete="off">
@@ -248,7 +248,7 @@ html[dir=rtl] .name,html[dir=rtl] .path{text-align:right}html[dir=ltr] .name,htm
 <div id="toast" role="status" hidden></div>
 <script>
 "use strict";
-const T={en:{screen:"Show and control the computer",files:"Files",share:"Transfer",scan:"Scan",text:"Text for the computer",send:"Send files to the computer",offered:"Files from the computer",none:"Files you add on the computer appear here.",on:"Connected",off:"No connection",sent:"Sent",failed:"Not sent",shoot:"Photograph a page",gallery:"Choose photos",corners:"Drag the corners to the edges of the page.",paper:"Clean paper",turn:"Turn",whole:"Whole photo",drop:"Discard",keep:"Keep",title:"Name of the file (optional)",make:n=>n===1?"Send 1 page as PDF":`Send ${n} pages as PDF`,sending:"Sending…",made:"The PDF is on the computer.",remove:"Remove page",tell:"Send the text",told:"Sent to the computer.",fromPc:"Text from the computer",nothing:"Nothing yet.",copy:"Copy",copied:"Copied",badPhoto:"This photo cannot be opened.",loads:"Downloads",askTrust:"Open this page any time from an icon on this phone, without scanning a code?",trust:"Trust this phone",confirm:n=>`Now press “Allow” in RustyDash on the computer. The number there must be ${n}.`,myName:"Name of this phone",nowTrusted:"This phone is trusted now.",iphone:"Tap the Share button, then “Add to Home Screen”.",android:"Open the browser menu (⋮), then “Add to Home screen”.",gotIt:"Done",
+const T={en:{screen:"Screen",screenLong:"Show and control the screen of the computer",change:"Open and edit",asText:"Open as text",newText:"New text file",textName:"Name of the file",files:"Files",share:"Transfer",scan:"Scan",text:"Text for the computer",send:"Send files to the computer",offered:"Files from the computer",none:"Files you add on the computer appear here.",on:"Connected",off:"No connection",sent:"Sent",failed:"Not sent",shoot:"Photograph a page",gallery:"Choose photos",corners:"Drag the corners to the edges of the page.",paper:"Clean paper",turn:"Turn",whole:"Whole photo",drop:"Discard",keep:"Keep",title:"Name of the file (optional)",make:n=>n===1?"Send 1 page as PDF":`Send ${n} pages as PDF`,sending:"Sending…",made:"The PDF is on the computer.",remove:"Remove page",tell:"Send the text",told:"Sent to the computer.",fromPc:"Text from the computer",nothing:"Nothing yet.",copy:"Copy",copied:"Copied",badPhoto:"This photo cannot be opened.",loads:"Downloads",askTrust:"Open this page any time from an icon on this phone, without scanning a code?",trust:"Trust this phone",confirm:n=>`Now press “Allow” in RustyDash on the computer. The number there must be ${n}.`,myName:"Name of this phone",nowTrusted:"This phone is trusted now.",iphone:"Tap the Share button, then “Add to Home Screen”.",android:"Open the browser menu (⋮), then “Add to Home screen”.",gotIt:"Done",
 cannot:"This phone cannot show this kind of file. Save it and open it with another app.",address:"Address of a file (https://…)",load:"Download on the computer",noLoads:"No downloads on the computer.",paused:"Paused",finished:"Finished",pause:"Pause",resume:"Continue",
 closed:"To search and browse from here, open the phone page on the computer and switch on “Find files of this PC from the phone” or “Show all drives and folders on the phone”.",noBrowse:"To browse drives and folders, switch on “Show all drives and folders on the phone” on the computer.",
 findAll:"Search this computer",findHere:"Search in this folder",kinds:{"":"All",folder:"Folders",image:"Pictures",video:"Videos",audio:"Music",doc:"Documents",code:"Code",zip:"Archives",app:"Programs"},
@@ -262,7 +262,7 @@ open:"Open",openIn:"Open folder",view:"View",play:"Play",read:"Read the text",sa
 delAsk:n=>n===1?"Move this to the Recycle Bin of the computer?":`Move ${n} items to the Recycle Bin of the computer?`,copyHere:"Copy here",moveHere:"Move here",toCopy:n=>n===1?"1 item to copy":`${n} items to copy`,toMove:n=>n===1?"1 item to move":`${n} items to move`,
 copyWork:"Copying",moveWork:"Moving",deleteWork:"Deleting",sendWork:"Uploading",worked:"Done",stop:"Stop",and:n=>` and ${n} more`,
 folder:"Folder",folders:"Folders",filesIn:"Files",counting:"Counting…",tooBig:"Too large to count",onlyText:"Text only",prev:"Previous",next:"Next",speed:"Speed",zoomIn:"Larger",zoomOut:"Smaller",opened:"Opened on the computer",tooMany:"Too many at once. Select the folder instead.",gone:"It does not exist any more",back:"Back",close:"Close",start:"Start"},
-ar:{screen:"عرض شاشة الكمبيوتر والتحكم بها",files:"الملفات",share:"نقل",scan:"مسح ضوئي",text:"نص إلى الكمبيوتر",send:"إرسال ملفات إلى الكمبيوتر",offered:"ملفات من الكمبيوتر",none:"تظهر هنا الملفات التي تضيفها على الكمبيوتر.",on:"متصل",off:"لا يوجد اتصال",sent:"أُرسل",failed:"لم يُرسل",shoot:"تصوير صفحة",gallery:"اختيار صور",corners:"اسحب الزوايا إلى حواف الورقة.",paper:"تنظيف الورقة",turn:"تدوير",whole:"الصورة كاملة",drop:"تجاهل",keep:"اعتماد",title:"اسم الملف (اختياري)",make:n=>n===1?"إرسال صفحة واحدة بصيغة PDF":`إرسال الصفحات (${n}) بصيغة PDF`,sending:"جارٍ الإرسال…",made:"أصبح ملف PDF على الكمبيوتر.",remove:"إزالة الصفحة",tell:"إرسال النص",told:"أُرسل إلى الكمبيوتر.",fromPc:"نص من الكمبيوتر",nothing:"لا شيء بعد.",copy:"نسخ",copied:"نُسخ",badPhoto:"تعذر فتح هذه الصورة.",loads:"تنزيلات",askTrust:"هل تريد فتح هذه الصفحة في أي وقت من أيقونة على هذا الهاتف، دون تصوير الرمز؟",trust:"الوثوق بهذا الهاتف",confirm:n=>`اضغط الآن «سماح» في RustyDash على الكمبيوتر. يجب أن يكون الرقم هناك ${n}.`,myName:"اسم هذا الهاتف",nowTrusted:"أصبح هذا الهاتف موثوقًا.",iphone:"اضغط زر المشاركة، ثم «إضافة إلى الشاشة الرئيسية».",android:"افتح قائمة المتصفح (⋮)، ثم «إضافة إلى الشاشة الرئيسية».",gotIt:"تم",
+ar:{screen:"الشاشة",screenLong:"عرض شاشة الكمبيوتر والتحكم بها",change:"فتح وتعديل",asText:"فتح كنص",newText:"ملف نصي جديد",textName:"اسم الملف",files:"الملفات",share:"نقل",scan:"مسح ضوئي",text:"نص إلى الكمبيوتر",send:"إرسال ملفات إلى الكمبيوتر",offered:"ملفات من الكمبيوتر",none:"تظهر هنا الملفات التي تضيفها على الكمبيوتر.",on:"متصل",off:"لا يوجد اتصال",sent:"أُرسل",failed:"لم يُرسل",shoot:"تصوير صفحة",gallery:"اختيار صور",corners:"اسحب الزوايا إلى حواف الورقة.",paper:"تنظيف الورقة",turn:"تدوير",whole:"الصورة كاملة",drop:"تجاهل",keep:"اعتماد",title:"اسم الملف (اختياري)",make:n=>n===1?"إرسال صفحة واحدة بصيغة PDF":`إرسال الصفحات (${n}) بصيغة PDF`,sending:"جارٍ الإرسال…",made:"أصبح ملف PDF على الكمبيوتر.",remove:"إزالة الصفحة",tell:"إرسال النص",told:"أُرسل إلى الكمبيوتر.",fromPc:"نص من الكمبيوتر",nothing:"لا شيء بعد.",copy:"نسخ",copied:"نُسخ",badPhoto:"تعذر فتح هذه الصورة.",loads:"تنزيلات",askTrust:"هل تريد فتح هذه الصفحة في أي وقت من أيقونة على هذا الهاتف، دون تصوير الرمز؟",trust:"الوثوق بهذا الهاتف",confirm:n=>`اضغط الآن «سماح» في RustyDash على الكمبيوتر. يجب أن يكون الرقم هناك ${n}.`,myName:"اسم هذا الهاتف",nowTrusted:"أصبح هذا الهاتف موثوقًا.",iphone:"اضغط زر المشاركة، ثم «إضافة إلى الشاشة الرئيسية».",android:"افتح قائمة المتصفح (⋮)، ثم «إضافة إلى الشاشة الرئيسية».",gotIt:"تم",
 cannot:"لا يستطيع هذا الهاتف عرض هذا النوع من الملفات. احفظه وافتحه بتطبيق آخر.",address:"رابط الملف (https://…)",load:"تنزيل على الكمبيوتر",noLoads:"لا توجد تنزيلات على الكمبيوتر.",paused:"متوقف مؤقتًا",finished:"اكتمل",pause:"إيقاف مؤقت",resume:"متابعة",
 closed:"للبحث والاستعراض من هنا، افتح صفحة الهاتف على الكمبيوتر وفعّل «البحث في ملفات هذا الجهاز من الهاتف» أو «عرض كل الأقراص والمجلدات على الهاتف».",noBrowse:"لاستعراض الأقراص والمجلدات، فعّل «عرض كل الأقراص والمجلدات على الهاتف» على الكمبيوتر.",
 findAll:"البحث في الكمبيوتر",findHere:"البحث في هذا المجلد",kinds:{"":"الكل",folder:"مجلدات",image:"صور",video:"فيديو",audio:"صوت",doc:"مستندات",code:"برمجة",zip:"ملفات مضغوطة",app:"برامج"},
@@ -276,7 +276,7 @@ open:"فتح",openIn:"فتح المجلد",view:"عرض",play:"تشغيل",read:
 delAsk:n=>n===1?"نقل هذا العنصر إلى سلة محذوفات الكمبيوتر؟":`نقل العناصر المحددة (${n}) إلى سلة محذوفات الكمبيوتر؟`,copyHere:"نسخ إلى هنا",moveHere:"نقل إلى هنا",toCopy:n=>`للنسخ: ${n}`,toMove:n=>`للنقل: ${n}`,
 copyWork:"جارٍ النسخ",moveWork:"جارٍ النقل",deleteWork:"جارٍ الحذف",sendWork:"جارٍ الرفع",worked:"تم",stop:"إيقاف",and:n=>` (+${n})`,
 folder:"المجلد",folders:"المجلدات",filesIn:"الملفات",counting:"جارٍ الحساب…",tooBig:"أكبر من أن يُحسب",onlyText:"النص فقط",prev:"السابق",next:"التالي",speed:"السرعة",zoomIn:"تكبير",zoomOut:"تصغير",opened:"فُتح على الكمبيوتر",tooMany:"العدد كبير جدًا. حدّد المجلد نفسه بدلًا من ذلك.",gone:"لم يعد موجودًا",back:"رجوع",close:"إغلاق",start:"البداية",
-why:{"This is not a web address":"هذا ليس رابطًا صحيحًا","The Downloads folder was not found":"تعذر العثور على مجلد التنزيلات","Too many trusted phones. Remove one first":"عدد الهواتف الموثوقة كبير، احذف أحدها من الكمبيوتر أولًا","Switch on trusted phones on the computer first":"فعّل الهواتف الموثوقة على الكمبيوتر أولًا","Search is switched off on the computer":"البحث متوقف من الكمبيوتر","Browsing is switched off on the computer":"استعراض المجلدات متوقف من الكمبيوتر","Changing files is switched off on the computer":"تغيير الملفات متوقف من الكمبيوتر","The file is not on the server":"الملف غير موجود على الخادم","The server does not allow this download":"لا يسمح الخادم بهذا التنزيل","Closed on the computer":"أُغلق الاتصال من الكمبيوتر","Interrupted":"انقطع الاتصال","Too large":"الملف كبير جدًا","Too many pages":"عدد الصفحات كبير جدًا","Some pages are missing. Send them again":"بعض الصفحات ناقصة، أعد الإرسال","This folder does not exist":"هذا المجلد غير موجود","Windows does not allow this":"لا يسمح Windows بذلك","It does not exist any more":"لم يعد موجودًا","Not enough room on this drive":"لا توجد مساحة كافية على هذا القرص","This name is taken":"هذا الاسم مستخدم","The name is missing":"اكتب اسمًا","Another program is using it":"يستخدمه برنامج آخر","This is not changed from the phone":"لا يمكن تغييره من الهاتف","Programs are not started from here":"لا تُشغَّل البرامج من هنا","Files of this kind are opened only on the computer":"هذا النوع من الملفات لا يُفتح إلا من الكمبيوتر","This stays on the computer":"هذا المجلد خاص ولا يظهر على الهاتف","Not allowed on the computer":"رُفض الطلب على الكمبيوتر","Nobody answered on the computer":"لم يوافق أحد على الكمبيوتر","Another phone is waiting for an answer":"هناك هاتف آخر ينتظر الموافقة","End the screen control first":"أوقف عرض شاشة الكمبيوتر أولًا","Load this page again":"أعد تحميل الصفحة","There is no text in this file":"لا يوجد نص في هذا الملف","Too many files at once":"عدد الملفات كبير جدًا","A folder cannot go into itself":"لا يمكن وضع مجلد داخل نفسه","It is already in this folder":"هو موجود في هذا المجلد أصلًا","Wait until the others are finished":"انتظر حتى تنتهي العمليات الأخرى","Stopped":"أُوقف","This drive has no Recycle Bin. Delete it on the computer":"لا توجد سلة محذوفات لهذا القرص، احذفه من الكمبيوتر","Not moved to the Recycle Bin":"لم يُنقل إلى سلة المحذوفات","Nothing was moved, because this cannot be read":"لم يُنقل شيء لأن هذا لا يمكن قراءته","Copied, but not deleted here, because it changed meanwhile":"نُسخ ولم يُحذف من مكانه لأنه تغيّر أثناء النسخ","Everything else was copied, but this cannot be read":"نُسخ كل شيء عدا هذا، فلا يمكن قراءته"}}}[document.documentElement.lang];
+why:{"This is not a web address":"هذا ليس رابطًا صحيحًا","The Downloads folder was not found":"تعذر العثور على مجلد التنزيلات","Too many trusted phones. Remove one first":"عدد الهواتف الموثوقة كبير، احذف أحدها من الكمبيوتر أولًا","Switch on trusted phones on the computer first":"فعّل الهواتف الموثوقة على الكمبيوتر أولًا","Search is switched off on the computer":"البحث متوقف من الكمبيوتر","Browsing is switched off on the computer":"استعراض المجلدات متوقف من الكمبيوتر","Changing files is switched off on the computer":"تغيير الملفات متوقف من الكمبيوتر","The file is not on the server":"الملف غير موجود على الخادم","The server does not allow this download":"لا يسمح الخادم بهذا التنزيل","Closed on the computer":"أُغلق الاتصال من الكمبيوتر","Interrupted":"انقطع الاتصال","Too large":"الملف كبير جدًا","Too many pages":"عدد الصفحات كبير جدًا","Some pages are missing. Send them again":"بعض الصفحات ناقصة، أعد الإرسال","This folder does not exist":"هذا المجلد غير موجود","Windows does not allow this":"لا يسمح Windows بذلك","It does not exist any more":"لم يعد موجودًا","Not enough room on this drive":"لا توجد مساحة كافية على هذا القرص","This name is taken":"هذا الاسم مستخدم","The name is missing":"اكتب اسمًا","Another program is using it":"يستخدمه برنامج آخر","This is not changed from the phone":"لا يمكن تغييره من الهاتف","Programs are not started from here":"لا تُشغَّل البرامج من هنا","Files of this kind are opened only on the computer":"هذا النوع من الملفات لا يُفتح إلا من الكمبيوتر","This stays on the computer":"هذا المجلد خاص ولا يظهر على الهاتف","Not allowed on the computer":"رُفض الطلب على الكمبيوتر","Nobody answered on the computer":"لم يوافق أحد على الكمبيوتر","Another phone is waiting for an answer":"هناك هاتف آخر ينتظر الموافقة","End the screen control first":"أوقف عرض شاشة الكمبيوتر أولًا","Load this page again":"أعد تحميل الصفحة","Too large to change here":"الملف أكبر من أن يُعدَّل هنا","There is no text in this file":"لا يوجد نص في هذا الملف","Too many files at once":"عدد الملفات كبير جدًا","A folder cannot go into itself":"لا يمكن وضع مجلد داخل نفسه","It is already in this folder":"هو موجود في هذا المجلد أصلًا","Wait until the others are finished":"انتظر حتى تنتهي العمليات الأخرى","Stopped":"أُوقف","This drive has no Recycle Bin. Delete it on the computer":"لا توجد سلة محذوفات لهذا القرص، احذفه من الكمبيوتر","Not moved to the Recycle Bin":"لم يُنقل إلى سلة المحذوفات","Nothing was moved, because this cannot be read":"لم يُنقل شيء لأن هذا لا يمكن قراءته","Copied, but not deleted here, because it changed meanwhile":"نُسخ ولم يُحذف من مكانه لأنه تغيّر أثناء النسخ","Everything else was copied, but this cannot be read":"نُسخ كل شيء عدا هذا، فلا يمكن قراءته"}}}[document.documentElement.lang];
 const isArabic=document.documentElement.lang==="ar";
 const $=id=>document.getElementById(id);
 document.querySelectorAll("[data-t]").forEach(e=>e.textContent=T[e.dataset.t]);
@@ -289,7 +289,7 @@ const day=new Intl.DateTimeFormat(isArabic?"ar-u-nu-latn-ca-gregory":undefined,{
 const I={files:"M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",share:"M7 4v14M3.5 7.5L7 4l3.5 3.5M17 20V6M13.5 16.5L17 20l3.5-3.5",loads:"M12 4v11M7 11l5 5 5-5M5 20h14",scan:"M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M4 12h16",
 screen:"M4 5h16v11H4zM9 20h6M12 16v4",search:"M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l4.5 4.5",cross:"M6 6l12 12M18 6L6 18",sift:"M4 6h16M7 12h10M10 18h4",home:"M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z",
 up:"M12 19V5M6 11l6-6 6 6",down:"M12 5v14M6 13l6 6 6-6",again:"M20 12a8 8 0 1 1-2.5-5.8M20 3v4h-4",grid:"M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",list:"M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01",pick:"M4 12a8 8 0 1 0 16 0 8 8 0 0 0-16 0M8.5 12l2.5 2.5 4.5-5",tick:"M5 12l5 5 9-10",add:"M12 5v14M5 12h14",more:"M12 5h.01M12 12h.01M12 19h.01",
-pause:"M9 5v14M15 5v14",play:"M8 5l11 7-11 7z",save:"M12 4v11M7 11l5 5 5-5M5 20h14",pc:"M4 5h16v11H4zM9 20h6M12 16v4",copy:"M9 9h11v11H9zM5 15H4V4h11v1",move:"M4 12h14M12 6l6 6-6 6",edit:"M4 20l1-4L16 5l3 3L8 19zM14 7l3 3",del:"M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5",pin:"M9 4h6l-1 6 4 3H6l4-3zM12 13v7",info:"M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 11v5M12 8h.01",upload:"M12 20V9M7 13l5-5 5 5M5 4h14",newFolder:"M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 10.5v5M9.5 13h5",read:"M5 5h14M5 10h14M5 15h9M5 20h6",link:"M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1",
+pause:"M9 5v14M15 5v14",play:"M8 5l11 7-11 7z",save:"M12 4v11M7 11l5 5 5-5M5 20h14",pc:"M4 5h16v11H4zM9 20h6M12 16v4",copy:"M9 9h11v11H9zM5 15H4V4h11v1",move:"M4 12h14M12 6l6 6-6 6",edit:"M4 20l1-4L16 5l3 3L8 19zM14 7l3 3",del:"M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5",pin:"M9 4h6l-1 6 4 3H6l4-3zM12 13v7",info:"M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 11v5M12 8h.01",upload:"M12 20V9M7 13l5-5 5 5M5 4h14",newFolder:"M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 10.5v5M9.5 13h5",read:"M5 5h14M5 10h14M5 15h9M5 20h6",newText:"M6 3h8l4 4v14H6zM14 3v4h4M12 11v6M9 14h6",link:"M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1",
 prev:"M15 5l-7 7 7 7",next:"M9 5l7 7-7 7",desktop:"M4 5h16v11H4zM9 20h6M12 16v4",documents:"M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6",downloads:"M12 4v11M7 11l5 5 5-5M5 20h14",pictures:"M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 9h.01",videos:"M3 6h12v12H3zM15 10l6-3v10l-6-3z",music:"M9 18V6l10-2v12M9 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM19 16a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z",inbox:"M7 3h10v18H7zM11 18h2",
 recent:"M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 8v4l3 2",large:"M5 20V10M12 20V4M19 20v-7",disk:"M3 13l3-8h12l3 8v6H3zM3 13h18M17 16h.01",stick:"M8 9h8v12H8zM10 9V3h4v6M11 6h2",network:"M3 13l3-8h12l3 8v6H3zM3 13h18M7 16h4",disc:"M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"};
 const K={folder:I.files,image:I.pictures,video:I.videos,audio:I.music,doc:I.documents,pdf:I.documents,code:"M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16",zip:"M6 3h12v18H6zM12 3v2M12 7v2M12 11v2M10.5 15h3v3h-3z",app:"M4 5h16v14H4zM4 9h16M7 7h.01",other:"M6 3h8l4 4v14H6zM14 3v4h4"};
@@ -320,6 +320,8 @@ const stateNow=()=>({tab:S.tab,path:S.path,look:{...S.look}});
 const keyOf=s=>s.tab+"|"+s.path+"|"+JSON.stringify(s.look);
 const scrolls=new Map();
 const remember=()=>scrolls.set(keyOf(stateNow()),scrollY);
+// To a page of its own, and back to this very place.
+function leaveFor(href){history.replaceState({...history.state,down:scrollY},"");location.href=href}
 function go(to){remember();const s={...stateNow(),look:{...EMPTY},...to};history.pushState(s,"");show(s)}
 function change(patch,quiet){
   const was=isLooking();Object.assign(S.look,patch);const s=stateNow();
@@ -336,6 +338,7 @@ addEventListener("popstate",e=>{
 addEventListener("keydown",e=>{if(e.key==="Escape"&&layers.length)history.back()});
 const TABS=["files","share","loads","scan"];
 $("nav").append(...TABS.map(t=>{const b=el("button","",icon(I[t]),el("span","",T[t]));b.setAttribute("role","tab");b.dataset.tab=t;b.onclick=()=>{if(S.tab!==t)go({tab:t,path:null});else if(t==="files"&&(S.path||isLooking()))go({tab:t,path:null});else scrollTo({top:0,behavior:"smooth"})};return b}));
+const screenTab=label(el("button","",icon(I.screen),el("span","",T.screen)),T.screenLong);screenTab.hidden=true;screenTab.onclick=()=>leaveFor("screen");$("nav").append(screenTab);
 function show(s){
   const same=S.tab===s.tab&&S.path===s.path;
   S.tab=s.tab;S.path=s.path??null;S.look={...EMPTY,...s.look};
@@ -351,20 +354,19 @@ async function news(){
     const r=await fetch("state",{cache:"no-store"});if(!r.ok)throw 0;
     const s=await r.json(),before=S.pc;S.pc=s;
     $("link").textContent=T.on;$("link").className="";
-    $("pc").textContent=s.pc||"RustyDash";$("screen").hidden=!s.screen;$("ask").hidden=!s.trust;
+    $("pc").textContent=s.pc||"RustyDash";screenTab.hidden=!s.screen;$("ask").hidden=!s.trust;
     document.querySelector("[data-tab=loads]").hidden=!s.downloads;
-    if(!S.tab){const old=history.state,may=s.search||s.browse,to=old&&old.tab?{...old,over:0}:{tab:may?"files":"share",path:null,look:{...EMPTY}};history.replaceState(to,"");show(to)}
+    if(!S.tab){const old=history.state,may=s.search||s.browse,to=old&&old.tab?{...old,over:0}:{tab:may?"files":"share",path:null,look:{...EMPTY}};if(old&&old.down)scrolls.set(keyOf({tab:to.tab,path:to.path??null,look:{...EMPTY,...to.look}}),old.down);history.replaceState(to,"");show(to)}
     else if(before.search!==s.search||before.browse!==s.browse||before.change!==s.change){S.places=null;if(S.tab==="files")refresh()}
     const now=JSON.stringify([s.files,s.text]);
     if(now!==known){known=now;
-      $("offered").replaceChildren(...s.files.map((f,i)=>{const a=el("a","",el("span","name",f.name),el("span","note",ltr(size(f.size))));a.href="file/"+i;a.setAttribute("download",f.name);return el("li","",a)}));
+      $("offered").replaceChildren(...s.files.map((f,i)=>{const a=el("a","",el("span","name",f.name),el("span","note",ltr(size(f.size))));a.href="file/"+i;a.onclick=e=>{e.preventDefault();download(a.href,f.name)};return el("li","",a)}));
       $("none").hidden=s.files.length>0;
       $("pcText").textContent=s.text||T.nothing;$("copy").hidden=!s.text;
     }
   }catch{if(!busy){$("link").textContent=T.off;$("link").className="off"}}
   setTimeout(news,2000);
 }
-label($("screen"),T.screen).append(icon(I.screen));
 
 // --- sending
 function post(path,body,onprogress,hold){
@@ -532,21 +534,24 @@ function row(i){
 const pathOf=i=>{const f=(i.folder??S.path??"");return f.endsWith("\\")?f+i.name:f+"\\"+i.name};
 function openItem(i){
   if(i.kind==="folder"){if(S.pc.browse)go({tab:"files",path:pathOf(i)});else toast(T.noBrowse);return}
-  if(i.view)play(i);else actions(i);
+  if(EDITORS.includes(i.view))edit(i);else if(i.view)play(i);else actions(i);
 }
-function download(href,name){const a=el("a");a.href=href;a.setAttribute("download",name||"");a.style.display="none";document.body.append(a);a.click();a.remove()}
-const fileAt=i=>"found/"+i.id+"/"+encodeURIComponent(i.name);
+// Files that are changed here have a page of their own.
+const EDITORS=["edit","data","word","sheet","slides"];
+const edit=(i,view=i.view)=>leaveFor("edit#"+new URLSearchParams({id:i.id,name:i.name,view}));
+{{save}}const fileAt=i=>"found/"+i.id+"/"+encodeURIComponent(i.name);
 function saveAll(items){
   if(items.length===1&&items[0].kind!=="folder")return download(fileAt(items[0]),items[0].name);
   const ids=items.map(i=>i.id).join(",");if(ids.length>12000)return toast(T.tooMany);
   download("zip?ids="+ids);
 }
 function actions(i){
-  const folder=i.kind==="folder",may=S.pc.change,open=i.view&&act(i.view==="audio"||i.view==="video"?I.play:i.view==="image"?I.pictures:I.read,i.view==="text"?T.read:i.view==="audio"||i.view==="video"?T.play:T.view,()=>play(i));
+  const folder=i.kind==="folder",may=S.pc.change,isEdited=EDITORS.includes(i.view),open=isEdited?act(may?I.edit:I.read,may?T.change:T.open,()=>edit(i)):i.view&&act(i.view==="audio"||i.view==="video"?I.play:i.view==="image"?I.pictures:I.read,i.view==="text"?T.read:i.view==="audio"||i.view==="video"?T.play:T.view,()=>play(i));
   const pins=store.get("pins",[]),path=pathOf(i),isPinned=pins.includes(path);
   const note=el("span","",folder?T.folder:ltr(size(i.size)),i.time?" · ":"",i.time?el("bdi","",moment.format(i.time*1000)):"");
   menu(i.name,note,[
     folder?S.pc.browse&&act(I.files,T.openIn,()=>openItem(i)):open,
+    !folder&&!["edit","video","audio"].includes(i.view)&&i.size<=4<<20&&act(I.read,T.asText,()=>edit(i,"edit")),
     act(I.save,folder?T.saveZip:T.save,()=>saveAll([i])),
     may&&!i.stays&&act(I.pc,T.onPc,()=>tries(async()=>{await tell("open?ids="+i.id);toast(T.opened)})),
     i.folder&&S.pc.browse&&act(I.files,T.showIn,()=>go({tab:"files",path:i.folder})),
@@ -623,6 +628,7 @@ $("sift").onclick=()=>{
 $("add").onclick=()=>{
   const to=S.path;
   menu(T.add,"",[act(I.newFolder,T.newFolder,()=>question(T.folderName,"",T.create,name=>tries(async()=>{await tell(`make?to=${encodeURIComponent(to)}&name=`+encodeURIComponent(name));reload()}))),
+    act(I.newText,T.newText,()=>question(T.textName,T.newText+".txt",T.create,name=>tries(async()=>{const f=await tell(`new?to=${encodeURIComponent(to)}&name=`+encodeURIComponent(/\.[^.\s]+$/.test(name)?name:name+".txt"));edit(f,"edit")}))),
     (()=>{const b=el("button","",icon(I.upload),el("span","",T.uploadHere));b.onclick=()=>{$("putHere").dataset.to=to;$("putHere").click();history.back()};return b})()]);
 };
 
@@ -744,7 +750,7 @@ function showItem(i){
   }else if(i.view==="pdf"){paper(i,box,deck,cannot)}
   else{
     box.className="words";const pre=el("pre","",T.loading);pre.dir="auto";box.append(pre);
-    const b=label(el("button","sq",icon(I.copy)),T.copy);b.onclick=()=>toast(copyText(pre.textContent)?T.copied:T.failed);deck.push(prev,...(i.kind==="code"||/\.(txt|md|log|csv)$/i.test(i.name)?[]:[el("span","note",T.onlyText)]),b,next);
+    const b=label(el("button","sq",icon(I.copy)),T.copy);b.onclick=()=>toast(copyText(pre.textContent)?T.copied:T.failed);deck.push(prev,el("span","note",T.onlyText),b,next);
     api("words/"+i.id).then(t=>{if(playing===i)pre.textContent=t.text+(t.cut?"\n…":"")}).catch(x=>{if(playing===i)cannot(x.message)});
   }
   $("deck").replaceChildren(...deck);

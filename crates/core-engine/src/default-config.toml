@@ -33,6 +33,9 @@ phone_browse = false
 # Let it also copy, move, rename and delete (to the Recycle Bin) files there, and
 # open them on this PC. Only together with phone_browse.
 phone_change = false
+# Let a connected phone see the screen of this PC, tap and type. Trusted phones
+# can then do so at any time.
+phone_control = false
 
 # Remember searches that led to something, for Ctrl+H.
 search_history = true

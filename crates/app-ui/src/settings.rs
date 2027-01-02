@@ -44,6 +44,8 @@ pub enum Field {
     PhoneBrowse,
     #[cfg(feature = "tool-phone")]
     PhoneChange,
+    #[cfg(feature = "tool-phone")]
+    PhoneControl,
     History,
     Clipboard,
     Results,
@@ -132,6 +134,12 @@ pub fn entries(config: &Config) -> Vec<Entry> {
         ),
         #[cfg(feature = "tool-phone")]
         of(Field::PhoneChange, "Change files from the phone", Control::Switch(config.phone_change)),
+        #[cfg(feature = "tool-phone")]
+        of(
+            Field::PhoneControl,
+            "See and control this PC from the phone",
+            Control::Switch(config.phone_control),
+        ),
         of(Field::History, "Remember searches", Control::Switch(config.search_history)),
         of(Field::Clipboard, "Remember copied text", Control::Switch(config.clipboard.enabled)),
         of(Field::Results, "Most results shown", Control::Steps(config.max_results.to_string())),
@@ -198,6 +206,8 @@ pub fn change(config: &mut Config, field: Field, change: Change) {
             config.phone_change = !config.phone_change;
             config.phone_browse |= config.phone_change;
         }
+        #[cfg(feature = "tool-phone")]
+        Field::PhoneControl => config.phone_control = !config.phone_control,
         Field::History => config.search_history = !config.search_history,
         Field::Clipboard => config.clipboard.enabled = !config.clipboard.enabled,
         Field::Results => {

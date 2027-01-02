@@ -21,10 +21,10 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetThreadErrorMode};
 
-use super::Shared;
 use super::http::{Request, json};
 use super::serve::media_type;
 use super::zip::Zip;
+use super::{Shared, edit};
 use crate::desk::{free_name, free_place, name_of, safe_name};
 use crate::filters::Kind;
 use crate::folder::{self, Order, Query, What, contents};
@@ -120,7 +120,7 @@ static PRIVATE_KEYS: LazyLock<Vec<String>> = LazyLock::new(|| {
     PRIVATE.iter().filter_map(|(root, below)| Some(key(&whole(&variable(root)?.join(below))))).collect()
 });
 
-type Answer = Result<String, String>;
+pub type Answer = Result<String, String>;
 
 fn is_in(path: &str, folder: &str) -> bool {
     let folder = folder.trim_end_matches('\\');
@@ -171,7 +171,7 @@ fn folder_from(text: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn explain(error: &std::io::Error) -> String {
+pub fn explain(error: &std::io::Error) -> String {
     match error.kind() {
         ErrorKind::PermissionDenied => "Windows does not allow this".into(),
         ErrorKind::NotFound => "It does not exist any more".into(),
@@ -214,15 +214,52 @@ fn view(path: &Path, kind: Kind, name: &str) -> &'static str {
         Some("video") => "video",
         Some("audio") => "audio",
         _ if kind == Kind::Pdf => "pdf",
-        _ if kind == Kind::Code || (kind == Kind::Document && contents::is_searchable(kind, name)) => "text",
-        _ if has_text(name) => "text",
-        _ => "",
+        _ if crate::sqlite::has_name(name) => "data",
+        // Changed as it is; of every other document, only the text is shown.
+        _ if kind == Kind::Code || has_text(name) => "edit",
+        _ => edit::office(name).unwrap_or(if kind == Kind::Document && contents::is_searchable(kind, name) {
+            "text"
+        } else {
+            ""
+        }),
     }
 }
 
 fn has_text(name: &str) -> bool {
     let extension = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
-    extension.is_some_and(|e| ["log", "ini", "cfg", "conf", "srt", "vtt", "svg", "env", "nfo"].contains(&&*e))
+    const PLAIN: [&str; 30] = [
+        "txt",
+        "md",
+        "markdown",
+        "rst",
+        "tex",
+        "csv",
+        "tsv",
+        "log",
+        "ini",
+        "inf",
+        "cfg",
+        "conf",
+        "config",
+        "properties",
+        "srt",
+        "vtt",
+        "ass",
+        "svg",
+        "env",
+        "nfo",
+        "reg",
+        "vbs",
+        "gitignore",
+        "editorconfig",
+        "diff",
+        "patch",
+        "ics",
+        "vcf",
+        "m3u",
+        "m3u8",
+    ];
+    extension.is_some_and(|e| PLAIN.contains(&&*e))
 }
 
 fn kind_name(kind: Kind, name: &str) -> &'static str {
@@ -708,7 +745,7 @@ pub fn jobs(shared: &Shared) -> String {
 
 /// Nothing of Windows, of installed programs or of this one, and none of the
 /// folders that everything else is in.
-fn guard(path: &Path, shared: &Shared) -> Result<(), String> {
+pub fn guard(path: &Path, shared: &Shared) -> Result<(), String> {
     let refuse = || Err(with_name("This is not changed from the phone", path));
     let Ok(facts) = std::fs::symlink_metadata(path) else {
         return Err(with_name("It does not exist any more", path));
@@ -761,7 +798,7 @@ pub fn guard_place(place: &Path, shared: &Shared) -> Result<(), String> {
     Ok(())
 }
 
-fn may_change(shared: &Shared) -> Result<(), String> {
+pub fn may_change(shared: &Shared) -> Result<(), String> {
     allowed(shared.host.may_browse() && shared.host.may_change(), "Changing files")
 }
 
@@ -776,7 +813,7 @@ pub fn target(request: &Request, shared: &Shared) -> Result<PathBuf, String> {
     Ok(folder)
 }
 
-fn new_name(request: &Request) -> Result<String, String> {
+pub fn new_name(request: &Request) -> Result<String, String> {
     let name = request.parameter("name").unwrap_or_default();
     if name.trim().is_empty() { Err("The name is missing".into()) } else { Ok(safe_name(&name)) }
 }
@@ -889,12 +926,7 @@ pub fn stop(request: &Request, shared: &Shared) -> Result<(), String> {
 
 /// Windows deletes for good where there is no Recycle Bin.
 fn has_bin(path: &Path) -> Result<(), String> {
-    const FIXED: u32 = 3;
-    let here = real(path);
-    let here = here.to_string_lossy();
-    let letter = here.strip_prefix(r"\\?\").unwrap_or(&here).get(..3).map(os::wide);
-    // SAFETY: the path is NUL-terminated.
-    if letter.is_some_and(|l| unsafe { GetDriveTypeW(l.as_ptr()) } == FIXED) {
+    if os::has_bin(path) {
         Ok(())
     } else {
         Err("This drive has no Recycle Bin. Delete it on the computer".into())

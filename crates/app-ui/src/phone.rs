@@ -170,8 +170,6 @@ pub struct Link {
     password: Option<Edit>,
     /// Text of several lines, which the field cannot show.
     whole: Option<String>,
-    /// The phone showed the screen when we last looked.
-    was_watched: bool,
     /// The phone that waits for an answer, when we last looked.
     asking: Option<Asking>,
     scroll: f32,
@@ -222,20 +220,12 @@ impl Launcher {
                 text: Edit::default(),
                 password: None,
                 whole: None,
-                was_watched: false,
                 asking: None,
                 scroll: 0.0,
             });
             self.serve_phone(ctx, None);
         }
         self.offer_files(files);
-    }
-
-    pub(crate) fn open_remote(&mut self, ctx: &egui::Context) {
-        self.open_phone(ctx, Vec::new());
-        if let Some(Link { server: Some(server), .. }) = &self.phone {
-            server.set_remote(true);
-        }
     }
 
     /// Make a code, also a new one for another network or after a pause.
@@ -246,13 +236,10 @@ impl Launcher {
         let Some(link) = &mut self.phone else { return };
         link.places = places;
         link.check = Check::new();
-        link.was_watched = false;
         link.network = None;
         let opened = server.and_then(|server| {
             let address = address.ok_or("This computer is not connected to a network")?;
-            let was_remote = server.is_remote();
             server.open(address)?;
-            server.set_remote(was_remote);
             link.network = server.trust().network(address);
             Ok(server)
         });
@@ -341,6 +328,12 @@ impl Launcher {
     pub(crate) fn phone_news(&mut self, ctx: &egui::Context) {
         let Some(server) = self.phones.clone() else { return };
         let asking = server.asking();
+        let is_watched = server.is_watched();
+        let begins = !std::mem::replace(&mut self.was_watched, is_watched) && is_watched;
+        // Both need an answer or a way to end it, also after the page was left.
+        if (begins || asking.is_some()) && self.phone.is_none() {
+            self.open_phone(ctx, Vec::new());
+        }
         if let Some(link) = &mut self.phone
             && link.asking != asking
         {
@@ -350,16 +343,13 @@ impl Launcher {
                 self.tell(wish(&asking));
             }
         }
-        if let Some(link) = &mut self.phone {
-            let is_watched = server.is_watched();
-            if std::mem::replace(&mut link.was_watched, is_watched) != is_watched && is_watched {
-                // Our window would cover what the phone wants to see.
-                self.host.inform(&tr("The phone shows this screen now. Open RustyDash to end it"));
-                if self.visible {
-                    self.hide(ctx);
-                }
-                return;
+        if begins {
+            // Our window would cover what the phone wants to see.
+            self.host.inform(&tr("The phone shows this screen now. Open RustyDash to end it"));
+            if self.visible {
+                self.hide(ctx);
             }
+            return;
         }
         match server.take_news() {
             Some(Received::File(path)) => self.tell(format!("Received {}", name_of(&path))),
@@ -602,11 +592,12 @@ impl Launcher {
         if let Some(server) = link.server.clone() {
             let row_at =
                 |y: f32| Rect::from_min_size(pos2(area.left() + 8.0, y), vec2(area.width() - 16.0, 44.0));
-            let is_on = server.is_remote();
+            let is_on = self.config.phone_control;
             let label = tr("See and control this PC from the phone");
-            let tip = "The phone sees every window and can tap and type";
+            let tip =
+                "Stays on until you switch it off, also without this page. Trusted phones need nothing else";
             if self.switch_row(ui, ink, (area, row_at(y)), &label, tip, is_on) {
-                server.set_remote(!is_on);
+                self.save_settings(ui.ctx(), |config| config.phone_control = !is_on);
             }
             y += 46.0;
             let is_on = self.config.phone_search;
@@ -642,7 +633,7 @@ impl Launcher {
         let id = ui.scope_id().with("phone text");
         let hint = "Type or paste; it appears on the phone";
         let focused = link.password.is_none();
-        let look = Look { size: 14.0, color: self.theme.text, hint, focused, secret: false, id };
+        let look = Look { size: 14.0, color: self.theme.text, hint, focused, secret: false, code: false, id };
         text_field(
             &mut self.text,
             &self.theme,
@@ -750,7 +741,15 @@ impl Launcher {
             ink.frame(field, 7, self.theme.hover, self.theme.accent.gamma_multiply(0.7));
             let id = ui.scope_id().with("phone password");
             let hint = "At least 6 characters";
-            let look = Look { size: 14.0, color: self.theme.text, hint, focused: true, secret: true, id };
+            let look = Look {
+                size: 14.0,
+                color: self.theme.text,
+                hint,
+                focused: true,
+                secret: true,
+                code: false,
+                id,
+            };
             let place = field.shrink2(vec2(9.0, 1.0));
             text_field(&mut self.text, &self.theme, ui, ink, place, password, &look);
             if cancel {
@@ -992,7 +991,7 @@ impl Link {
 impl Drop for Link {
     fn drop(&mut self) {
         if let Some(server) = &self.server {
-            server.close();
+            server.leave();
         }
     }
 }

@@ -2,6 +2,8 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod database;
+mod database_view;
 mod desk;
 mod desk_view;
 #[cfg(feature = "tool-download")]
@@ -10,6 +12,7 @@ mod edit;
 mod folder;
 mod i18n;
 mod ink;
+mod lines;
 mod menu;
 #[cfg(feature = "tool-pdf")]
 mod pages;

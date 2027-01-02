@@ -69,6 +69,12 @@ enum Pending {
     Task(Task),
     /// The saved index with this number.
     DeleteIndex(u64),
+    /// The chosen row of the open database.
+    DeleteRow,
+    /// Forget what was opened recently, or the recent folders of that tab.
+    ClearRecent {
+        folders: bool,
+    },
     #[cfg(feature = "tool-download")]
     /// Give up the download with this number.
     Download(u64),
@@ -133,12 +139,24 @@ pub struct Launcher {
     pub(crate) settings: Option<settings::Page>,
     /// The page for work on files.
     pub(crate) desk: Option<Desk>,
+    /// The page for SQLite databases.
+    pub(crate) database: Option<crate::database::DatabasePage>,
+    /// Which databases have a copy from before the changes.
+    pub(crate) database_copies: Arc<core_engine::before::Copies>,
+    /// Asked for while that page was drawn.
+    pub(crate) database_goals: Vec<crate::database::Goal>,
+    pub(crate) database_deletes: bool,
+    /// Another one, from a dialog or dropped.
+    pub(crate) dropped_database: Option<std::path::PathBuf>,
     /// The page for exchanging things with a phone, in front of the other one.
     #[cfg(feature = "tool-phone")]
     pub(crate) phone: Option<crate::phone::Link>,
     /// Behind that page, and for trusted phones also without it.
     #[cfg(feature = "tool-phone")]
     pub(crate) phones: Option<Arc<core_engine::phone::Phone>>,
+    /// A phone showed the screen when we last looked.
+    #[cfg(feature = "tool-phone")]
+    pub(crate) was_watched: bool,
     #[cfg(feature = "tool-download")]
     pub(crate) downloads: Arc<crate::downloads::Downloads>,
     /// In front of the pages for files and phones.
@@ -307,10 +325,17 @@ impl Launcher {
             menu: None,
             settings: None,
             desk: None,
+            database: None,
+            database_copies: Arc::default(),
+            database_goals: Vec::new(),
+            database_deletes: false,
+            dropped_database: None,
             #[cfg(feature = "tool-phone")]
             phone: None,
             #[cfg(feature = "tool-phone")]
             phones: None,
+            #[cfg(feature = "tool-phone")]
+            was_watched: false,
             #[cfg(feature = "tool-download")]
             downloads,
             #[cfg(feature = "tool-download")]
@@ -730,6 +755,12 @@ impl Launcher {
                     self.files_picked(purpose, files);
                 }
                 Event::WorkDone(id, result) => self.work_done(id, result),
+                Event::DatabaseNews(id, told) => self.database_news(id, told),
+                Event::DatabasePlace(id, goal, to) => {
+                    self.dialog_open = false;
+                    self.needs_focus = self.visible;
+                    self.database_place(id, goal, to);
+                }
                 Event::Undone(result) => {
                     let (Ok(message) | Err(message)) = result.map(|done| done.message);
                     self.tell(message);
@@ -1165,8 +1196,7 @@ impl Launcher {
             Effect::Work(job, files) => self.open_desk(job, files),
             #[cfg(feature = "tool-phone")]
             Effect::Phone(files) => self.open_phone(ctx, files),
-            #[cfg(feature = "tool-phone")]
-            Effect::Remote => self.open_remote(ctx),
+            Effect::Database(path) => self.open_database(ctx, path),
             #[cfg(feature = "tool-download")]
             Effect::Download(wanted) => self.open_downloads(wanted),
             #[cfg(feature = "tool-net-live")]
@@ -1205,6 +1235,10 @@ impl Launcher {
     #[cfg(feature = "tool-download")]
     pub(crate) fn ask_to_cancel(&mut self, id: u64, question: Question) {
         self.confirm = Some(Confirm { question, accept: false, pending: Pending::Download(id) });
+    }
+
+    pub(crate) fn confirm_row(&mut self, question: Question) {
+        self.confirm = Some(Confirm { question, accept: false, pending: Pending::DeleteRow });
     }
 
     /// Say it here, or beside the clock while the window is hidden.
@@ -1268,6 +1302,19 @@ impl Launcher {
                 Ok(()) => self.set_notice("Index deleted"),
                 Err(problem) => self.set_notice(problem),
             },
+            Some(Pending::DeleteRow) => self.delete_row(),
+            Some(Pending::ClearRecent { folders: true }) => {
+                self.folder.forget_all();
+                self.refresh();
+            }
+            Some(Pending::ClearRecent { folders: false }) => {
+                let cleared = self.shared.store.lock().clear_use();
+                self.set_notice(match cleared {
+                    Ok(()) => "The list is empty now".into(),
+                    Err(e) => format!("Could not remove: {e}"),
+                });
+                self.request();
+            }
             #[cfg(feature = "tool-download")]
             Some(Pending::Download(id)) => self.cancel_download(id),
             Some(Pending::Command { file, arguments, mode }) => {
@@ -1284,7 +1331,30 @@ impl Launcher {
     pub(crate) fn open_menu(&mut self) {
         let Some(row) = self.rows().nth(self.selected).cloned() else { return };
         let app = if let Item::Hit(hit) = &row.item { self.app_of(hit) } else { None };
-        self.menu = Menu::of(&row, app.as_ref(), self.edit.text().is_empty() && self.scope == Scope::All);
+        self.menu = Menu::of(&row, app.as_ref(), self.shows_recent());
+    }
+
+    /// The list begins with what was opened recently, or with recent folders.
+    pub(crate) fn shows_recent(&self) -> bool {
+        match self.scope {
+            Scope::All => self.edit.text().is_empty(),
+            Scope::Folder => self.folder.on_path && self.folder.path.text().is_empty(),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn ask_to_clear_recent(&mut self) {
+        let folders = self.scope == Scope::Folder;
+        let (ask, detail) = if folders {
+            ("Remove all recent folders from this list?", "The folders themselves stay as they are")
+        } else {
+            (
+                "Remove everything from the recent list?",
+                "Files and apps stay as they are. What you open often is no longer listed first",
+            )
+        };
+        let question = Question { ask: ask.into(), detail: detail.into(), button: "Remove all" };
+        self.confirm = Some(Confirm { question, accept: false, pending: Pending::ClearRecent { folders } });
     }
 
     pub(crate) fn choose(&mut self, ctx: &egui::Context, choice: Choice) {
@@ -1297,6 +1367,7 @@ impl Launcher {
             Choice::Pin => return self.toggle_pin(),
             Choice::SaveAsSnippet => return self.snippet_from_clip(),
             Choice::Remove => return self.remove_selected(),
+            Choice::RemoveAll => return self.ask_to_clear_recent(),
             Choice::Folder(setting) => return self.set_filter(setting),
             Choice::Past(at) => {
                 let searches = self.shared.store.lock().searches(PAST_SEARCHES).unwrap_or_default();
@@ -1337,6 +1408,7 @@ impl Launcher {
                     (Choice::Work(job), _) => self.open_desk(job, vec![hit.path.clone().into()]),
                     #[cfg(feature = "tool-phone")]
                     (Choice::SendToPhone, Some(file)) => self.open_phone(ctx, vec![file.into()]),
+                    (Choice::Database, Some(file)) => self.open_database(ctx, Some(file.into())),
                     (Choice::SearchHere, _) => {
                         self.edit.set("");
                         self.search_in(&hit.path);
@@ -1835,6 +1907,12 @@ impl eframe::App for Launcher {
                 }
             });
             self.draw(ui);
+            if let Some(path) = self.dropped_database.take() {
+                self.open_database(&ctx, Some(path));
+            }
+            if std::mem::take(&mut self.database_deletes) {
+                self.ask_to_delete_row();
+            }
         }
     }
 

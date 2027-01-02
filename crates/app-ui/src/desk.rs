@@ -27,6 +27,7 @@ pub enum Page {
     Speed,
     #[cfg(feature = "tool-phone")]
     Phone,
+    Database,
 }
 
 /// What chosen files are for.
@@ -37,6 +38,7 @@ pub enum Purpose {
     Field(&'static str),
     #[cfg(feature = "tool-phone")]
     Phone,
+    Database,
 }
 
 #[derive(Default)]
@@ -208,6 +210,9 @@ impl Launcher {
         if self.phone.is_some() && self.settings.is_none() {
             return Page::Phone;
         }
+        if self.database.is_some() && self.settings.is_none() {
+            return Page::Database;
+        }
         if self.desk.is_some() && self.settings.is_none() { Page::Desk } else { Page::Search }
     }
 
@@ -233,7 +238,6 @@ impl Launcher {
     }
 
     /// Files that were dropped, pasted or chosen.
-    #[cfg_attr(not(feature = "tool-pdf"), allow(unused_mut))]
     pub(crate) fn add_files(&mut self, mut files: Vec<PathBuf>) {
         #[cfg(feature = "tool-net-live")]
         if self.page() == Page::Speed {
@@ -246,6 +250,10 @@ impl Launcher {
         #[cfg(feature = "tool-phone")]
         if self.page() == Page::Phone {
             return self.offer_files(files);
+        }
+        if self.page() == Page::Database {
+            self.dropped_database = files.pop();
+            return;
         }
         let Some(desk) = self.desk.as_mut().filter(|d| !d.is_running()) else { return };
         // A picture on the page for signing is the signature.
@@ -277,10 +285,12 @@ impl Launcher {
             return;
         }
         let pictures = ("Pictures", "*.jpg;*.jpeg;*.png;*.bmp");
+        let databases = ("SQLite", "*.db;*.db3;*.sqlite;*.sqlite3;*.sqlitedb;*.s3db;*.sl3;*.gpkg;*.*");
         let (many, kinds) = match (purpose, &self.desk) {
             (Purpose::Field(_), _) => (false, Some(pictures)),
             #[cfg(feature = "tool-phone")]
             (Purpose::Phone, _) => (true, None),
+            (Purpose::Database, _) => (false, Some(databases)),
             (Purpose::Desk, Some(desk)) if desk.form.job != Job::Rename => {
                 let takes_pictures = desk.form.job.takes("x.jpg".as_ref());
                 (!desk.form.job.is_single(), Some(if takes_pictures { pictures } else { ("PDF", "*.pdf") }))
@@ -310,6 +320,7 @@ impl Launcher {
             }
             #[cfg(feature = "tool-phone")]
             Purpose::Phone => self.offer_files(files),
+            Purpose::Database => self.dropped_database = files.pop(),
         }
     }
 
@@ -427,6 +438,9 @@ impl Launcher {
         if self.page() == Page::Phone {
             return self.phone_text(text);
         }
+        if self.page() == Page::Database {
+            return self.database_text(text);
+        }
         let Some(desk) = self.desk.as_mut().filter(|d| !d.is_running()) else { return };
         if desk.has_text() {
             desk.edits[desk.selected].insert(text);
@@ -446,6 +460,9 @@ impl Launcher {
         #[cfg(feature = "tool-phone")]
         if self.page() == Page::Phone {
             return self.phone_key(ctx, key, repeat, modifiers);
+        }
+        if self.page() == Page::Database {
+            return self.database_key(ctx, key, repeat, modifiers);
         }
         let (ctrl, shift) = (modifiers.ctrl, modifiers.shift);
         let Some(desk) = &mut self.desk else { return };
@@ -551,6 +568,9 @@ impl Launcher {
         if self.page() == Page::Phone {
             return vec![("Ctrl O", "Add files"), ("Esc", "Back")];
         }
+        if self.page() == Page::Database {
+            return self.database_keys();
+        }
         let Some(desk) = &self.desk else { return Vec::new() };
         match &desk.state {
             State::Running(_) => vec![("Esc", "Cancel")],
@@ -573,6 +593,9 @@ impl Launcher {
         #[cfg(feature = "tool-phone")]
         if self.page() == Page::Phone {
             return Some("Works on the same Wi-Fi; the connection is encrypted".into());
+        }
+        if self.page() == Page::Database {
+            return self.database_status();
         }
         let desk = self.desk.as_ref().filter(|_| self.page() == Page::Desk)?;
         if desk.form.fields.get(desk.selected).is_some_and(|f| f.key == "pattern") {
